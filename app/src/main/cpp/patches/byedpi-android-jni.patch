@@ -1,3 +1,59 @@
+diff --git a/conev.c b/conev.c
+index 1fdd46d..37048fd 100644
+--- a/conev.c
++++ b/conev.c
+@@ -96,6 +96,10 @@ void del_event(struct poolhd *pool, struct eval *val)
+         buff_push(pool, val->buff);
+         val->buff = 0;
+     }
++    if (val->pending_hello) {
++        buff_push(pool, val->pending_hello);
++        val->pending_hello = 0;
++    }
+     if (val->sq_buff) {
+         buff_push(pool, val->sq_buff);
+         val->sq_buff = 0;
+diff --git a/conev.h b/conev.h
+index 4c5a4c8..02b5ed1 100644
+--- a/conev.h
++++ b/conev.h
+@@ -56,6 +56,7 @@ typedef int (*evcb_t)(struct poolhd *, struct eval *, int);
+ 
+ #define TV_DELAY 1
+ #define TV_TIMEOUT 2
++#define TV_HELLO 3
+ 
+ struct buffer {
+     size_t size;
+@@ -80,6 +81,7 @@ struct eval {
+     
+     struct eval *pair;
+     struct buffer *buff, *sq_buff;
++    struct buffer *pending_hello;
+     int flag;
+     union sockaddr_u addr;
+     char *host;
+diff --git a/desync.c b/desync.c
+index 5f34857..001c03b 100644
+--- a/desync.c
++++ b/desync.c
+@@ -665,13 +665,15 @@ ssize_t desync(struct poolhd *pool,
+     // send all/rest
+     if (lp < n) {
+         LOG((lp ? LOG_S : LOG_L), "send: pos=%ld-%zd\n", lp, n);
+-        if (send(sfd, buffer + lp, n - lp, 0) < 0) {
++        ssize_t sent = send(sfd, buffer + lp, n - lp, 0);
++        if (sent < 0) {
+             if (get_e() == EAGAIN) {
+                 return lp - offset;
+             }
+             uniperror("send");
+             return -1;
+         }
++        return lp - offset + sent;
+     }
+     return n - offset;
+ }
 diff --git a/error.h b/error.h
 index 3f69320..f35f9e1 100644
 --- a/error.h
@@ -38,26 +94,168 @@ index 3f69320..f35f9e1 100644
      #define LOG_S ANDROID_LOG_DEBUG
      #define LOG_L ANDROID_LOG_VERBOSE
 diff --git a/extend.c b/extend.c
-index 310f6b6..f2b4446 100644
+index 310f6b6..200dc6f 100644
 --- a/extend.c
 +++ b/extend.c
-@@ -811,6 +811,11 @@ ssize_t udp_hook(struct eval *val,
+@@ -204,6 +204,7 @@ static int reconnect(struct poolhd *pool, struct eval *val)
+     if (client->sq_buff) {
+         if (!client->buff) {
+             client->buff = buff_pop(pool, client->sq_buff->size);
++            if (!client->buff) return -1;
+         }
+         client->buff->lock = client->sq_buff->lock;
+         memcpy(client->buff->data, client->sq_buff->data, client->buff->lock);
+@@ -436,7 +437,7 @@ static int on_response(struct poolhd *pool, struct eval *val,
+     struct desync_params *dp = params.dp;
+     
+     char *req = val->pair->sq_buff->data;
+-    ssize_t qn = val->pair->sq_buff->size;
++    ssize_t qn = val->pair->sq_buff->lock;
+     
+     val->pair->dp_mask |= val->pair->dp->bit;
+     
+@@ -492,7 +493,7 @@ static int try_set_tls_timer(struct poolhd *pool,
+         }
+         ssize_t end = val->tls_rec_size - val->tls_rec_pos;
+         if (end <= 0)  {
+-            LOG(LOG_E, "invalid record size: %zd\n", val->tls_rec_size);
++            LOG(LOG_E, "invalid record size: %d\n", val->tls_rec_size);
+             return -1;
+         }
+         if (pos + end > n) end = n - pos;
+@@ -582,6 +583,15 @@ int connect_hook(struct poolhd *pool, struct eval *val,
+ {
+     if (!val->dp) {
+         struct elem_i *e = cache_get(dst);
++        /* An IP-only cache must not skip host exclusions on shared CDNs. */
++        if (e) {
++            for (struct desync_params *it = params.dp; it; it = it->next) {
++                if (it->hosts) {
++                    e = 0;
++                    break;
++                }
++            }
++        }
+         if (e) {
+             val->dp_mask = e->dp_mask;
+             val->detect = e->detect;
+@@ -690,7 +700,7 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+     if (!skip) {
+         struct eval *client = remote->pair;
+     
+-        if (client->recv_count == *n 
++        if (!off && client->recv_count == *n
+                 && setup_conn(client, buff->data, *n) < 0) {
+             return -1;
+         }
+@@ -709,8 +719,9 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+             return 0;
+         }
+     }
+-    else if (params.tls_timeout 
+-            && remote->pair->mark && !remote->recv_count) {
++    else if (params.tls_timeout && !*wait && sn >= 0
++            && remote->pair->mark && !remote->recv_count
++            && (remote->pair->dp->parts_n || remote->pair->dp->tlsrec_n)) {
+         set_timer(pool, remote, params.tls_timeout, TV_TIMEOUT);
+     }
+     if (sn < 0) {
+@@ -724,8 +735,13 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+ ssize_t tcp_recv_hook(struct poolhd *pool, 
+         struct eval *val, struct buffer *buff)
+ {
+-    ssize_t n = recv(val->fd, buff->data, buff->size, 0);
+-    if (n < 1) {
++    /* Coalesce only the first SOCKS5 ClientHello record, without blocking
++     * unrelated sockets or restarting the deadline on each fragment. */
++    struct buffer *pending = val->pending_hello;
++    ssize_t used = pending ? pending->lock : 0;
++    bool expired = pending && !val->tv_ms;
++    ssize_t n = expired ? 0 : recv(val->fd, buff->data + used, buff->size - used, 0);
++    if (!expired && n < 1) {
+         if (!n) {
+             return -1;
+         }
+@@ -734,6 +750,32 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+         }
+         return handle_err(pool, val, get_e());
+     }
++    if (pending) {
++        memcpy(buff->data, pending->data, used);
++        n += used;
++    }
++    const unsigned char *p = (const unsigned char *)buff->data;
++    if (!expired && val->flag == FLAG_S5 && val->pair && !val->recv_count &&
++            n > 0 && p[0] == 0x16 && (n < 2 || p[1] == 3) &&
++            (n < 6 || p[5] == 1) && (size_t)n < buff->size) {
++        size_t record = n < 5 ? 6 : 5u + ((size_t)p[3] << 8) + p[4];
++        if ((size_t)n < record && record <= buff->size && (pending || !val->tv_ms)) {
++            if (!pending) {
++                val->pending_hello = pending = buff_pop(pool, buff->size);
++                if (!pending) return -1;
++                set_timer(pool, val, 120, TV_HELLO);
++            }
++            memcpy(pending->data + used, buff->data + used, n - used);
++            pending->lock = n;
++            return 0;
++        }
++    }
++    if (pending) {
++        LOG(LOG_S, "TLS first read: fd=%d bytes=%zd expired=%d\n", val->fd, n, expired);
++        remove_timer(pool, val);
++        buff_push(pool, pending);
++        val->pending_hello = 0;
++    }
+     val->recv_count += n;
+     
+     if (val->round_sent == 0) {
+@@ -754,7 +796,8 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+     }
+     //
+     if (val->flag == FLAG_CONN) {
+-        if (val->pair->mark 
++        if (val->pair->mark && params.tls_timeout
++                && (val->pair->dp->parts_n || val->pair->dp->tlsrec_n)
+                 && try_set_tls_timer(pool, val, buff->data, n)) {
+             val->pair->mark = 0;
+         }
+@@ -804,13 +847,19 @@ ssize_t udp_hook(struct eval *val,
+             if (!dp) {
+                 return -1;
+             }
+-            if (!dp->detect 
++            if (!dp->detect && !dp->hosts
+                     && check_l34(dp, SOCK_DGRAM, dst)) {
+                 break;
+             }
          }
          pair->dp = dp;
++        if (dp->rst) {
++            LOG(LOG_S, "drop UDP (policy): addr=%s:%d\n",
++                straddr(*dst).s, ntohs(dst->in.sin_port));
++        }
      }
-+    if (dp->rst) {
-+        LOG(LOG_S, "drop UDP (QUIC/blocked): addr=%s:%d\n",
-+            straddr(*dst).s, ntohs(dst->in.sin_port));
-+        return -1;
-+    }
++    /* Deliberate discard is not a failed send. Keep UDP ASSOCIATE alive. */
++    if (dp->rst) return n;
      if (!check_round(dp->rounds, r)) {
          return send(val->fd, buffer, n, 0);
      }
 diff --git a/main.c b/main.c
-index 50b7add..9c0c98e 100644
+index 50b7add..30bd2ae 100644
 --- a/main.c
 +++ b/main.c
-@@ -709,6 +709,8 @@ void clear_params(char *line, char **argv)
+@@ -639,6 +639,10 @@ void *add(void **root, int *n, size_t ss)
+ 
+ static struct desync_params *add_group(struct desync_params *prev)
+ {
++    if ((size_t)params.dp_n >= sizeof(params.dp_full_mask) * 8) {
++        LOG(LOG_E, "too many groups!\n");
++        return 0;
++    }
+     struct desync_params *dp = calloc(1, sizeof(*prev));
+     if (!dp) {
+         return 0;
+@@ -709,6 +713,8 @@ void clear_params(char *line, char **argv)
      for (int i = 0; i < params.need_free_n; i++) {
          free(params.need_free[i]);
      }
@@ -66,7 +264,7 @@ index 50b7add..9c0c98e 100644
      params.need_free_n = 0;
      
      struct desync_params *dp = params.dp;
-@@ -1331,6 +1333,9 @@ int parse_args(int argc, char **argv)
+@@ -1331,6 +1337,9 @@ int parse_args(int argc, char **argv)
      if ((size_t )params.dp_n > sizeof(dp->bit) * 8) {
          LOG(LOG_E, "too many groups!\n");
      }
@@ -76,7 +274,7 @@ index 50b7add..9c0c98e 100644
      if (params.baddr.sa.sa_family != AF_INET6) {
          params.ipv6 = 0;
      }
-@@ -1338,6 +1343,23 @@ int parse_args(int argc, char **argv)
+@@ -1338,6 +1347,23 @@ int parse_args(int argc, char **argv)
      return 0;
  }
  
@@ -100,7 +298,7 @@ index 50b7add..9c0c98e 100644
  
  void dump_all_cache(void)
  {
-@@ -1399,6 +1421,7 @@ int init(void)
+@@ -1399,6 +1425,7 @@ int init(void)
  }
  
  
@@ -108,15 +306,34 @@ index 50b7add..9c0c98e 100644
  int main(int argc, char **argv) 
  {
      #ifdef _WIN32
-@@ -1461,3 +1484,4 @@ int main(int argc, char **argv)
+@@ -1461,3 +1488,4 @@ int main(int argc, char **argv)
      clear_params(cmd_line, argv);
      return 0;
  }
 +#endif
 diff --git a/proxy.c b/proxy.c
-index 230c964..bf9413a 100644
+index 230c964..5b60ad2 100644
 --- a/proxy.c
 +++ b/proxy.c
+@@ -495,15 +495,15 @@ int create_conn(struct poolhd *pool,
+     }
+     if (bind(sfd, (struct sockaddr *)src, SA_SIZE(src)) < 0) {
+         uniperror("bind");
++        close(sfd);
+         return -1;
+     }
+     #ifdef __linux__
+     int syn_count = 1;
+     if (setsockopt(sfd, IPPROTO_TCP,
+             TCP_SYNCNT, (char *)&syn_count, sizeof(syn_count))) {
+-        uniperror("setsockopt TCP_SYNCNT");
+-        close(sfd);
+-        return -1;
++        /* Optional SYN retry limit. The kernel default is usable too. */
++        uniperror("setsockopt TCP_SYNCNT (using kernel default)");
+     }
+     #ifdef TCP_FASTOPEN_CONNECT
+     int yes = 1;
 @@ -667,6 +667,10 @@ static inline int transp_conn(struct poolhd *pool, struct eval *val)
  
  static int on_accept(struct poolhd *pool, struct eval *val, int et)
@@ -128,3 +345,29 @@ index 230c964..bf9413a 100644
      union sockaddr_u client;
      struct eval *rval;
      
+@@ -739,20 +743,23 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
+             val->to_count, val->fd, straddr(val->addr).s);
+         return on_timeout(pool, val);
+     }
+-    if (etype & POLLOUT || etype == POLLTIMEOUT) {
++    if ((etype & POLLOUT) || (etype == POLLTIMEOUT && val->tv_type != TV_HELLO)) {
+         LOG(LOG_L, "pollout (fd=%d)\n", val->fd);
+         val = pair;
+         pair = val->pair;
+     }
+     if (val->buff) {
+-        n = val->buff->lock - val->buff->offset;
++        /* tcp_send_hook may insert a TLS record header, changing lock. */
+         
+         ssize_t sn = tcp_send_hook(pool, pair, val->buff, &val->buff->lock, &wait);
+         if (sn < 0) {
+             return -1;
+         }
++        n = val->buff->lock - val->buff->offset;
+         if (sn < n || wait) {
+             val->buff->offset += sn;
++            if (mod_etype(pool, val, 0) || mod_etype(pool, pair, wait ? 0 : POLLOUT))
++                return -1;
+             return 0;
+         }
+         buff_push(pool, val->buff);

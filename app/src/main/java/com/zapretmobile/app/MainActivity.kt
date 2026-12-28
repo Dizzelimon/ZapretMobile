@@ -219,7 +219,7 @@ private fun ZapretMainApp(
                     onSelectPreset = { viewModel.selectStrategy(it) },
                     onApplyCustomArgs = { enabled, args -> viewModel.applyCustomArgs(enabled, args) },
                     onBlockQuicChanged = { viewModel.setBlockQuic(it) },
-                    onStartAutoTest = { domains -> viewModel.startStrategyAutoTest(domains) },
+                    onStartAutoTest = viewModel::startStrategyAutoTest,
                     onStopAutoTest = { viewModel.stopStrategyAutoTest() },
                     onApplyTestResult = { viewModel.applyTestedStrategy(it) }
                 )

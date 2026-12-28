@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <errno.h>
 #include <android/log.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -45,12 +46,9 @@ static char g_log_ring[LOG_RING_CAP][LOG_LINE_MAX];
 static int g_log_head = 0;
 static int g_log_count = 0;
 
-void byedpi_log_emit(int prio, const char *fmt, ...) {
+static void log_message(int prio, const char *fmt, va_list ap) {
     char msg[LOG_LINE_MAX];
-    va_list ap;
-    va_start(ap, fmt);
     int n = vsnprintf(msg, sizeof(msg), fmt, ap);
-    va_end(ap);
     if (n <= 0) return;
 
     /* Strip trailing newlines */
@@ -76,6 +74,16 @@ void byedpi_log_emit(int prio, const char *fmt, ...) {
     }
     snprintf(g_log_ring[idx], LOG_LINE_MAX, "%s%s", prefix, msg);
     pthread_mutex_unlock(&g_log_mutex);
+}
+
+/* The caller may inspect EAGAIN immediately after logging a short write. */
+void byedpi_log_emit(int prio, const char *fmt, ...) {
+    int saved_errno = errno;
+    va_list ap;
+    va_start(ap, fmt);
+    log_message(prio, fmt, ap);
+    va_end(ap);
+    errno = saved_errno;
 }
 
 static void free_c_args(int argc, char **argv) {

@@ -64,19 +64,21 @@ fun StrategiesScreen(
     onSelectPreset: (String) -> Unit,
     onApplyCustomArgs: (Boolean, String) -> Unit,
     onBlockQuicChanged: (Boolean) -> Unit,
-    onStartAutoTest: (String) -> Unit,
+    onStartAutoTest: (String, String) -> Unit,
     onStopAutoTest: () -> Unit,
     onApplyTestResult: (StrategyTestResult) -> Unit
 ) {
     var customArgsInput by remember(settings.customArgs) { mutableStateOf(settings.customArgs) }
     var testDomainsInput by remember(settings.customTestDomains) { mutableStateOf(settings.customTestDomains) }
+    // Signed playback links must never be restored from disk.
+    var playback by remember { mutableStateOf("") }
     var showTestDomainsEditor by remember { mutableStateOf(false) }
 
     LaunchedEffect(autoLaunchTest) {
         if (autoLaunchTest) {
             onAutoLaunchConsumed()
             if (!testerState.isRunning) {
-                onStartAutoTest(testDomainsInput)
+                onStartAutoTest(testDomainsInput, "")
             }
         }
     }
@@ -148,7 +150,7 @@ fun StrategiesScreen(
                                 color = ZapretColors.TextPrimary
                             )
                             Text(
-                                text = "Проверяет TLS/HTTP через локальный SOCKS5 без разрыва системного VPN",
+                                text = "Без ссылки проверяются только заголовки сайтов. Со ссылкой проверяется только видео через SOCKS5.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ZapretColors.TextSecondary
                             )
@@ -188,6 +190,24 @@ fun StrategiesScreen(
                         )
                     }
 
+                    if (!testerState.isRunning) {
+                        OutlinedTextField(
+                            value = playback,
+                            onValueChange = { playback = it.trim() },
+                            label = { Text("Видео • ссылка googlevideo.com (необязательно)") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (playback.isNotBlank()) {
+                            Text(
+                                "Свежая ссылка /videoplayback из браузера на этой сети. По 128 КиБ на стратегию, минимум 256 кбит/с. Ссылка не сохраняется.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ZapretColors.TextSecondary
+                            )
+                        }
+                    }
+
                     if (testerState.isRunning) {
                         val progress = if (testerState.totalCount > 0) {
                             testerState.currentIndex.toFloat() / testerState.totalCount.toFloat()
@@ -218,17 +238,21 @@ fun StrategiesScreen(
                             Text(
                                 text = testerState.statusMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ZapretColors.Connected
+                                color = if (testerState.results.any { it.successCount > 0 })
+                                    ZapretColors.Connected else ZapretColors.Warning
                             )
                         }
                         Button(
-                            onClick = { onStartAutoTest(testDomainsInput) },
+                            onClick = {
+                                onStartAutoTest(testDomainsInput, playback)
+                                playback = ""
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Запустить автоподбор")
+                            Text(if (playback.isBlank()) "Проверить сайты" else "Проверить видео")
                         }
                     }
 
@@ -239,7 +263,7 @@ fun StrategiesScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ZapretColors.TextSecondary
                             )
-                            testerState.results.take(6).forEach { result ->
+                            testerState.results.forEach { result ->
                                 TestResultRow(
                                     result = result,
                                     onApply = { onApplyTestResult(result) }
@@ -360,6 +384,13 @@ private fun TestResultRow(
                     fontWeight = FontWeight.Medium,
                     color = ZapretColors.TextPrimary
                 )
+                result.domainResults.singleOrNull()?.let { probe ->
+                    Text(
+                        text = probe.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (probe.success) ZapretColors.TextSecondary else ZapretColors.Warning
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "${result.successPercent}% (${result.successCount}/${result.totalCount})",
@@ -378,6 +409,7 @@ private fun TestResultRow(
             }
             OutlinedButton(
                 onClick = onApply,
+                enabled = result.successCount > 0,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f))
             ) {

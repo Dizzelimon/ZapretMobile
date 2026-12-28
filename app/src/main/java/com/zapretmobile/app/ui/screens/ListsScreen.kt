@@ -343,14 +343,14 @@ fun ListsScreen(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Сетевые настройки (DNS и IPv6)", style = MaterialTheme.typography.titleMedium, color = ZapretColors.TextPrimary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("1.1.1.1", "8.8.8.8", "9.9.9.9", "77.88.8.8").forEach { presetDns ->
+                        listOf("auto", "1.1.1.1", "8.8.8.8", "9.9.9.9", "77.88.8.8").forEach { presetDns ->
                             FilterChip(
                                 selected = dnsInput.trim() == presetDns,
                                 onClick = {
                                     dnsInput = presetDns
                                     onDnsChanged(presetDns)
                                 },
-                                label = { Text(presetDns) }
+                                label = { Text(if (presetDns == "auto") "DNS сети" else presetDns) }
                             )
                         }
                     }

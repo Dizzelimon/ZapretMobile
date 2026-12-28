@@ -45,7 +45,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZapretApp
     private val settingsRepo = app.settingsRepo
     private val syncManager = app.syncManager
-    private val strategyTester = StrategyTester()
+    private val strategyTester = StrategyTester(syncManager)
 
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings())
@@ -161,7 +161,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setDnsServer(dns: String) {
         viewModelScope.launch {
-            settingsRepo.setDnsServer(dns)
+            val value = dns.trim()
+            if (value.isNotEmpty() && !value.equals("auto", ignoreCase = true)) {
+                if (!android.net.InetAddresses.isNumericAddress(value)) {
+                    _snackbarEvents.tryEmit("Укажите IP-адрес DNS или выберите DNS сети")
+                    return@launch
+                }
+                if (!settings.value.enableIpv6 && value.contains(':')) {
+                    _snackbarEvents.tryEmit("Сначала включите IPv6 или выберите DNS сети")
+                    return@launch
+                }
+            }
+            settingsRepo.setDnsServer(value)
             restartVpnIfActive()
             _snackbarEvents.tryEmit("DNS обновлён: ${dns.trim().ifEmpty { "1.1.1.1" }}")
         }
@@ -169,6 +180,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEnableIpv6(enabled: Boolean) {
         viewModelScope.launch {
+            if (!enabled && settings.value.dnsServer.contains(':')) {
+                _snackbarEvents.tryEmit("Сначала выберите DNS сети или DNS с адресом IPv4")
+                return@launch
+            }
             settingsRepo.setEnableIpv6(enabled)
             restartVpnIfActive()
         }
@@ -220,22 +235,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startStrategyAutoTest(customDomainsText: String) {
+    fun startStrategyAutoTest(customDomainsText: String, playbackUrl: String) {
         viewModelScope.launch {
-            settingsRepo.setCustomTestDomains(customDomainsText)
-            val snap = settingsRepo.getSnapshot()
-            val domains = if (customDomainsText.isNotBlank()) {
-                syncManager.normalizeDomainLines(customDomainsText)
-            } else {
-                syncManager.getDefaultTestDomains()
+            val domains = when {
+                playbackUrl.isNotBlank() -> emptyList()
+                customDomainsText.isBlank() -> {
+                    settingsRepo.setCustomTestDomains("")
+                    syncManager.getDefaultTestDomains()
+                }
+                else -> syncManager.normalizeDomainLines(customDomainsText).also {
+                    settingsRepo.setCustomTestDomains(it.joinToString("\n"))
+                }
             }
-            val customArgs = if (snap.useCustomArgs) snap.customArgs else null
-            strategyTester.startTest(
-                domains = domains,
-                enableIpv6 = snap.enableIpv6,
-                blockQuic = snap.blockQuic,
-                customArgs = customArgs
-            )
+            syncManager.ensureBundledListsExtracted()
+            strategyTester.startTest(domains, settingsRepo.getSnapshot(), playbackUrl)
         }
     }
 

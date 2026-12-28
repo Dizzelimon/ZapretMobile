@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -37,7 +38,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.RandomAccessFile
-import java.net.InetAddress
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -321,10 +322,14 @@ class ZapretVpnService : VpnService() {
             builder.setMetered(false)
         }
 
-        val dns = sanitizeDns(settings.dnsServer)
-        runCatching { builder.addDnsServer(dns) }.onFailure {
-            AppLogger.w(TAG, "Некорректный DNS '$dns', используется 1.1.1.1")
-            builder.addDnsServer("1.1.1.1")
+        val dns = settings.dnsServer.trim()
+        if (!dns.equals("auto", ignoreCase = true) && dns.isNotEmpty()) {
+            require(InetAddresses.isNumericAddress(dns)) { "DNS должен быть IP-адресом или auto" }
+            val address = InetAddresses.parseNumericAddress(dns)
+            require(settings.enableIpv6 || address !is Inet6Address) {
+                "Для DNS с адресом IPv6 включите IPv6 или выберите DNS сети"
+            }
+            builder.addDnsServer(address)
         }
 
         applySplitTunneling(builder, settings)
@@ -333,6 +338,14 @@ class ZapretVpnService : VpnService() {
         val activeNet = cm?.activeNetwork
         if (activeNet != null) {
             runCatching { builder.setUnderlyingNetworks(arrayOf(activeNet)) }
+            runCatching { cm.getLinkProperties(activeNet) }.getOrNull()?.let { link ->
+                val mode = when {
+                    link.privateDnsServerName != null -> "строгий"
+                    link.isPrivateDnsActive -> "автоматический"
+                    else -> "неактивен"
+                }
+                AppLogger.i(TAG, "Персональный DNS исходной сети — $mode")
+            }
         }
 
         return builder.establish()
@@ -381,16 +394,6 @@ class ZapretVpnService : VpnService() {
                 }
             }
         }
-    }
-
-    private fun sanitizeDns(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return "1.1.1.1"
-        val valid = runCatching {
-            val addr = InetAddress.getByName(trimmed)
-            addr.hostAddress != null
-        }.getOrDefault(false)
-        return if (valid) trimmed else "1.1.1.1"
     }
 
     private fun registerNetworkMonitor() {

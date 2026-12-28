@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="18 18 72 72">
+  <title>ZapretMobile</title>
+  <defs>
+    <radialGradient id="navy" gradientUnits="userSpaceOnUse" cx="41" cy="31" r="58">
+      <stop stop-color="#123554"/>
+      <stop offset=".5" stop-color="#091B32"/>
+      <stop offset="1" stop-color="#040B17"/>
+    </radialGradient>
+    <linearGradient id="spine" gradientUnits="userSpaceOnUse" x1="56" y1="39" x2="39" y2="73">
+      <stop stop-color="#006DC4"/>
+      <stop offset=".5" stop-color="#00E6FF"/>
+      <stop offset="1" stop-color="#0075CA"/>
+    </linearGradient>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="35" y1="35" x2="73" y2="53">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".5" stop-color="#5DF4FF"/>
+      <stop offset="1" stop-color="#00DFFF"/>
+    </linearGradient>
+    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="32" y1="75" x2="74" y2="63">
+      <stop stop-color="#008AC7"/>
+      <stop offset=".5" stop-color="#00D7DA"/>
+      <stop offset="1" stop-color="#00FFCA"/>
+    </linearGradient>
+  </defs>
+  <rect x="18" y="18" width="72" height="72" rx="17" fill="url(#navy)"/>
+  <path fill="url(#spine)" d="M56,43 L71,44.2 L53.2,61.6 Q52.1,62.7 50.6,63.4 L29.1,72.7 Q27.2,73.2 28.5,71.8 Z"/>
+  <path fill="url(#sky)" d="M27.6,44.5 Q26.4,44.5 27.1,43.6 L32.3,37.4 Q34.3,35 37.3,35 H78.6 Q80.2,35 79,36.2 L69.9,45.3 C58,44.3 42,44.5 27.6,44.5 Z"/>
+  <path fill="url(#mint)" d="M28.1,72.4 C45.2,68.2 60.8,62 80.1,60.1 Q81.5,60 80.5,61.1 L71.8,70.5 Q69.5,73 65.3,73 H28.8 Q27.8,73 28.1,72.4 Z"/>
+</svg>

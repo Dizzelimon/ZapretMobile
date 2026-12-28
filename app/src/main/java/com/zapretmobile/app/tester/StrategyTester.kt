@@ -1,7 +1,8 @@
 package com.zapretmobile.app.tester
 
 import com.zapretmobile.app.data.AppLogger
-import com.zapretmobile.app.data.StrategyPreset
+import com.zapretmobile.app.data.UserSettings
+import com.zapretmobile.app.sync.FlowsealSyncManager
 import com.zapretmobile.app.data.StrategyPresets
 import com.zapretmobile.app.nativebridge.ByeDpiTesterNative
 import com.zapretmobile.app.vpn.ByeDpiArgsBuilder
@@ -21,16 +22,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.InputStreamReader
+import okhttp3.HttpUrl
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
 
 data class DomainProbeResult(
     val domain: String,
@@ -69,12 +64,10 @@ data class StrategyTestState(
  * for each preset without disturbing the active VPN service, and performs real TLS+HTTP
  * handshakes through SOCKS5 against Flowseal / user test domains.
  */
-class StrategyTester {
+class StrategyTester(private val syncManager: FlowsealSyncManager) {
     companion object {
         private const val TAG = "TESTER"
         private const val LOCAL_HOST = "127.0.0.1"
-        private const val CONNECT_TIMEOUT_MS = 3200
-        private const val READ_TIMEOUT_MS = 3200
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -85,13 +78,19 @@ class StrategyTester {
 
     fun startTest(
         domains: List<String>,
-        enableIpv6: Boolean,
-        blockQuic: Boolean,
-        customArgs: String? = null
+        settings: UserSettings,
+        playbackUrl: String = ""
     ) {
-        if (_state.value.isRunning) return
+        if (_state.value.isRunning || activeJob?.isCompleted == false) return
 
-        val cleanDomains = domains.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        val media = SocksProbe.playback(playbackUrl)
+        if (playbackUrl.isNotBlank() && media == null) {
+            _state.value = StrategyTestState(statusMessage = "Нужна полная HTTPS-ссылка на /videoplayback с узла *.googlevideo.com")
+            return
+        }
+        val customArgs = settings.customArgs.takeIf { settings.useCustomArgs }
+        val cleanDomains = if (media != null) listOf(media.host) else
+            domains.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
         if (cleanDomains.isEmpty()) {
             _state.value = StrategyTestState(statusMessage = "Укажите хотя бы один тестовый домен")
             return
@@ -119,7 +118,7 @@ class StrategyTester {
             try {
                 val items = buildList {
                     presetList.forEach { add(Candidate(it.id, it.name, it.args, false)) }
-                    if (hasExtraCustom && customArgs != null) {
+                    if (hasExtraCustom) {
                         add(Candidate("custom_user", "Ваши ручные флаги", customArgs.trim(), true))
                     }
                 }
@@ -132,8 +131,11 @@ class StrategyTester {
                         statusMessage = "Проверка ${index + 1} из $total: ${candidate.name}"
                     )
 
-                    val res = evaluateCandidate(candidate, cleanDomains, enableIpv6, blockQuic)
+                    val res = evaluateCandidate(candidate, cleanDomains, settings, media)
                     collected.add(res)
+                    if (media != null) {
+                        AppLogger.i(TAG, "${candidate.name} • ${res.domainResults.single().detail}")
+                    }
 
                     val sorted = collected.sortedWith(
                         compareByDescending<StrategyTestResult> { it.successPercent }
@@ -150,8 +152,14 @@ class StrategyTester {
                 }
 
                 val best = _state.value.results.firstOrNull()
-                val summary = if (best != null && best.successCount > 0) {
-                    "Готово! Лучшая: ${best.name} (${best.successPercent}%, ${best.avgLatencyMs} мс)"
+                val summary = if (media != null) {
+                    if (best != null && best.successCount > 0) {
+                        "128 КиБ получены • ${best.name} • ${best.avgLatencyMs} мс"
+                    } else {
+                        "Видео не подтверждено. Проверьте код ответа и срок действия ссылки."
+                    }
+                } else if (best != null && best.successCount > 0) {
+                    "Проверены только заголовки. Лучший результат — ${best.name} (${best.successPercent}%, ${best.avgLatencyMs} мс)"
                 } else {
                     "Проверка завершена. Рабочих стратегий не найдено — проверьте сеть или список доменов."
                 }
@@ -169,11 +177,11 @@ class StrategyTester {
                     statusMessage = "Тестирование остановлено"
                 )
             } catch (e: Exception) {
-                AppLogger.e(TAG, "Ошибка автоподбора стратегий", e)
+                AppLogger.e(TAG, "Ошибка автоподбора — ${e.javaClass.simpleName}")
                 _state.value = _state.value.copy(
                     isRunning = false,
                     currentStrategyName = "",
-                    statusMessage = "Ошибка: ${e.message}"
+                    statusMessage = "Ошибка автоподбора — ${e.javaClass.simpleName}"
                 )
             } finally {
                 runCatching { ByeDpiTesterNative.nativeStop() }
@@ -182,9 +190,8 @@ class StrategyTester {
     }
 
     fun stopTest() {
+        // The worker closes the proxy after cancelling its outstanding OkHttp calls.
         activeJob?.cancel()
-        activeJob = null
-        runCatching { ByeDpiTesterNative.nativeStop() }
     }
 
     private data class Candidate(
@@ -197,16 +204,16 @@ class StrategyTester {
     private suspend fun evaluateCandidate(
         candidate: Candidate,
         domains: List<String>,
-        enableIpv6: Boolean,
-        blockQuic: Boolean
+        settings: UserSettings,
+        media: HttpUrl?
     ): StrategyTestResult {
         val port = allocateFreePort()
-        val args = ByeDpiArgsBuilder.buildTesterArgs(
+        val args = ByeDpiArgsBuilder.buildVpnArgs(
             listenHost = LOCAL_HOST,
             listenPort = port,
-            strategyArgs = candidate.args,
-            enableIpv6 = enableIpv6,
-            blockQuic = blockQuic
+            settings = settings.copy(useCustomArgs = true, customArgs = candidate.args),
+            syncManager = syncManager,
+            debugLevel = 0
         )
 
         var exitCode = 0
@@ -237,7 +244,7 @@ class StrategyTester {
                 domains.map { domain ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            probeDomainViaSocks5(port, domain)
+                            SocksProbe.run(port, domain, media)
                         }
                     }
                 }.awaitAll()
@@ -262,104 +269,11 @@ class StrategyTester {
             )
         } finally {
             runCatching { ByeDpiTesterNative.nativeStop() }
-            runCatching { thread.join(2000) }
+            thread.join(2000)
+            check(!thread.isAlive) { "ciadpi ещё завершает предыдущий тест" }
             runCatching { ByeDpiTesterNative.nativeDrainLogs() }
         }
     }
-
-    /**
-     * Connects to [domain]:443 through the local ciadpi SOCKS5 proxy (ATYP=DOMAIN),
-     * completes a real TLS handshake with SNI, and verifies an HTTP response line.
-     */
-    private fun probeDomainViaSocks5(proxyPort: Int, domain: String): DomainProbeResult {
-        val startNs = System.nanoTime()
-        var rawSocket: Socket? = null
-        var sslSocket: SSLSocket? = null
-        return try {
-            rawSocket = Socket().apply {
-                soTimeout = READ_TIMEOUT_MS
-                tcpNoDelay = true
-                connect(InetSocketAddress(LOCAL_HOST, proxyPort), CONNECT_TIMEOUT_MS)
-            }
-
-            val out = rawSocket.getOutputStream()
-            val input = DataInputStream(rawSocket.getInputStream())
-
-            // 1. SOCKS5 Greeting: VER=5, NMETHODS=1, NO_AUTH=0
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-
-            val ver = input.readUnsignedByte()
-            val method = input.readUnsignedByte()
-            if (ver != 0x05 || method != 0x00) {
-                return DomainProbeResult(domain, false, elapsedMs(startNs), "SOCKS5 auth fail")
-            }
-
-            // 2. SOCKS5 CONNECT with domain name (ATYP=0x03) -> ciadpi resolves + connects
-            val hostBytes = domain.toByteArray(Charsets.US_ASCII)
-            val req = ByteArrayOutputStream(7 + hostBytes.size).apply {
-                write(0x05) // VER
-                write(0x01) // CMD=CONNECT
-                write(0x00) // RSV
-                write(0x03) // ATYP=DOMAIN
-                write(hostBytes.size)
-                write(hostBytes)
-                write((443 shr 8) and 0xFF)
-                write(443 and 0xFF)
-            }.toByteArray()
-            out.write(req)
-            out.flush()
-
-            val rVer = input.readUnsignedByte()
-            val rRep = input.readUnsignedByte()
-            input.readUnsignedByte() // RSV
-            val rAtyp = input.readUnsignedByte()
-            val skipLen = when (rAtyp) {
-                0x01 -> 4 + 2
-                0x04 -> 16 + 2
-                0x03 -> input.readUnsignedByte() + 2
-                else -> return DomainProbeResult(domain, false, elapsedMs(startNs), "SOCKS5 bad atyp")
-            }
-            val discard = ByteArray(skipLen)
-            input.readFully(discard)
-
-            if (rVer != 0x05 || rRep != 0x00) {
-                return DomainProbeResult(domain, false, elapsedMs(startNs), "SOCKS5 err=$rRep")
-            }
-
-            // 3. Real TLS handshake with explicit SNI
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            sslSocket = (factory.createSocket(rawSocket, domain, 443, true) as SSLSocket).apply {
-                soTimeout = READ_TIMEOUT_MS
-                val params = sslParameters
-                params.serverNames = listOf(SNIHostName(domain))
-                sslParameters = params
-            }
-            sslSocket.startHandshake()
-
-            // 4. Lightweight HTTP HEAD over TLS to verify no post-handshake DPI drop
-            val httpReq = "HEAD / HTTP/1.1\r\nHost: $domain\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
-            sslSocket.outputStream.write(httpReq.toByteArray(Charsets.US_ASCII))
-            sslSocket.outputStream.flush()
-
-            val statusLine = BufferedReader(InputStreamReader(sslSocket.inputStream)).readLine()
-            val ms = elapsedMs(startNs)
-            if (statusLine != null && statusLine.startsWith("HTTP/")) {
-                DomainProbeResult(domain, true, ms, statusLine.take(24))
-            } else {
-                // TLS handshake itself succeeded (ServerHello + cert verified) even if host ignores HEAD /
-                DomainProbeResult(domain, true, ms, "TLS OK")
-            }
-        } catch (e: Exception) {
-            DomainProbeResult(domain, false, elapsedMs(startNs), e.javaClass.simpleName)
-        } finally {
-            runCatching { sslSocket?.close() }
-            runCatching { rawSocket?.close() }
-        }
-    }
-
-    private fun elapsedMs(startNs: Long): Long =
-        ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
     private fun allocateFreePort(): Int {
         ServerSocket(0, 1, java.net.InetAddress.getByName(LOCAL_HOST)).use { s ->
@@ -369,8 +283,8 @@ class StrategyTester {
     }
 
     private suspend fun waitForPort(port: Int, timeoutMs: Long, aborted: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadline) {
             if (aborted()) return false
             try {
                 Socket().use { s ->

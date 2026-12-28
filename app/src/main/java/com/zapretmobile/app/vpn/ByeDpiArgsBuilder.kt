@@ -72,104 +72,58 @@ object ByeDpiArgsBuilder {
             listOf("-r1+s", "-s1+s", "-Mh,d")
         }
 
-        var hasAnyPrecedingGroup = false
-
-        // Group 0: Block QUIC (UDP port 443) cleanly while keeping DNS (53) and Discord Voice UDP intact
-        if (settings.blockQuic) {
-            args.addAll(listOf("-K", "u", "-V", "443", "-0"))
-            hasAnyPrecedingGroup = true
-        }
-
-        val excludeHosts = syncManager.compiledExcludeHostsFile
-        val excludeIpset = syncManager.compiledIpsetExcludeFile
-        val includeHosts = syncManager.compiledIncludeHostsFile
-        val includeIpset = syncManager.compiledIpsetAllFile
-
+        val groups = mutableListOf<List<String>>()
+        if (settings.blockQuic) groups += listOf("-K", "u", "-V", "443", "-0")
+        // A UDP datagram has no HTTP Host / TLS SNI. Keep DNS out of -a profiles.
+        groups += listOf("-K", "u", "-V", "53")
         if (settings.filterMode != FilterMode.ALL_NO_LISTS) {
-            // Passthrough group for Flowseal + user domain excludes
-            if (isNonEmptyFile(excludeHosts)) {
-                if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                args.addAll(listOf("-H", excludeHosts.absolutePath))
-                hasAnyPrecedingGroup = true
+            syncManager.compiledExcludeHostsFile.takeIf(::isNonEmptyFile)?.let {
+                groups += listOf("-H", it.absolutePath)
             }
-            // Passthrough group for private / excluded IP ranges
-            if (isNonEmptyFile(excludeIpset)) {
-                if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                args.addAll(listOf("-j", excludeIpset.absolutePath))
-                hasAnyPrecedingGroup = true
+            syncManager.compiledIpsetExcludeFile.takeIf(::isNonEmptyFile)?.let {
+                groups += listOf("-j", it.absolutePath)
             }
         }
 
-        when (settings.filterMode) {
-            FilterMode.FLOWSEAL_LISTS_ONLY -> {
-                val hasHosts = isNonEmptyFile(includeHosts)
-                val hasIpset = settings.useFlowsealIpset && isNonEmptyFile(includeIpset)
-
-                if (hasHosts) {
-                    if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                    args.addAll(listOf("-H", includeHosts.absolutePath))
-                    args.addAll(strategyTokens)
-                    hasAnyPrecedingGroup = true
-                }
-                if (hasIpset) {
-                    if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                    args.addAll(listOf("-j", includeIpset.absolutePath))
-                    args.addAll(extractFirstGroupTokens(strategyTokens))
-                    hasAnyPrecedingGroup = true
-                }
-                if (!hasHosts && !hasIpset) {
-                    if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                    args.addAll(strategyTokens)
+        if (settings.filterMode == FilterMode.FLOWSEAL_LISTS_ONLY) {
+            syncManager.compiledIncludeHostsFile.takeIf(::isNonEmptyFile)?.let {
+                groups += scopedStrategy(strategyTokens, "-H", it)
+            }
+            if (settings.useFlowsealIpset) {
+                syncManager.compiledIpsetAllFile.takeIf(::isNonEmptyFile)?.let {
+                    groups += scopedStrategy(strategyTokens, "-j", it)
                 }
             }
-
-            FilterMode.ALL_EXCEPT_EXCLUDES,
-            FilterMode.ALL_NO_LISTS -> {
-                if (hasAnyPrecedingGroup) args.addAll(listOf("-A", "n"))
-                args.addAll(strategyTokens)
-            }
+            // No includes means passthrough. Never widen a missing list to all hosts.
+        } else {
+            groups += strategyTokens
         }
-
+        groups.forEachIndexed { index, group ->
+            if (index > 0) args.addAll(listOf("-A", "n"))
+            args.addAll(group)
+        }
         return args.toTypedArray()
     }
 
-    /**
-     * Builds minimal ciadpi argv for StrategyTester probing on an ephemeral localhost port.
-     * Applies the candidate strategy unconditionally so test domains always exercise that strategy.
-     */
-    fun buildTesterArgs(
-        listenHost: String,
-        listenPort: Int,
-        strategyArgs: String,
-        enableIpv6: Boolean,
-        blockQuic: Boolean
-    ): Array<String> {
-        val args = mutableListOf<String>()
-        args.addAll(listOf("-i", listenHost, "-p", listenPort.toString(), "-x", "0", "-c", "64"))
-        if (!enableIpv6) {
-            args.add("-X")
-        }
-        if (blockQuic) {
-            args.addAll(listOf("-K", "u", "-V", "443", "-0", "-A", "n"))
-        }
-        val tokens = tokenize(strategyArgs)
-        args.addAll(tokens)
-        return args.toTypedArray()
-    }
-
-    /**
-     * Extracts tokens belonging to the first desync group (before any -A / --auto separator)
-     * so they can be reused cleanly for a secondary ipset group.
-     */
-    private fun extractFirstGroupTokens(tokens: List<String>): List<String> {
-        val out = mutableListOf<String>()
-        for (tok in tokens) {
-            if (tok == "-A" || tok.startsWith("-A") || tok == "--auto" || tok.startsWith("--auto=")) {
-                break
+    /** -A starts a new group. Its filters are not inherited from the previous group. */
+    internal fun scopedStrategy(tokens: List<String>, option: String, file: File): List<String> {
+        val scope = listOf(option, file.absolutePath)
+        return buildList {
+            addAll(scope)
+            var i = 0
+            while (i < tokens.size) {
+                val token = tokens[i++]
+                add(token)
+                when {
+                    token == "-A" || token == "--auto" -> {
+                        require(i < tokens.size) { "Укажите условие после $token" }
+                        add(tokens[i++])
+                        addAll(scope)
+                    }
+                    token.startsWith("-A") || token.startsWith("--auto=") -> addAll(scope)
+                }
             }
-            out.add(tok)
         }
-        return out.ifEmpty { tokens }
     }
 
     private fun isNonEmptyFile(file: File): Boolean =

@@ -1,6 +1,14 @@
+<img src="docs/zapretmobile.svg" width="82" height="82" alt="Значок ZapretMobile">
+
 # ZapretMobile
 
+[Скачать APK из последнего релиза](https://github.com/Dizzelimon/ZapretMobile/releases/latest) · Android 10 и новее · ARM64 и ARMv7
+
 Мобильный no-root Android-клиент для обхода DPI (Android 10–16 / API 29–36) с автоматической синхронизацией списков доменов и IP-подсетей из официального репозитория [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube).
+
+## Проверка видео
+
+Во вкладке «Стратегии» доступны три профиля «Видео». Для проверки самого потока можно добавить временную ссылку Googlevideo на видео. Тестер запрашивает 128 КиБ, измеряет скорость и время ожидания. Ссылку не публикуйте, она действует ограниченное время.
 
 ## Архитектура (100% no-root, без `execve()`)
 
@@ -38,4 +46,8 @@ gradle assembleRelease
 
 ### GitHub Actions
 
-В репозитории настроен workflow [`.github/workflows/build.yml`](.github/workflows/build.yml): при каждом push в `main` собираются `Release` и `Debug` APK в Artifacts, а при публикации тега `v*` (например, `v1.0.0`) APK автоматически прикрепляются к **GitHub Releases**.
+При каждом push в `main` [GitHub Actions](.github/workflows/build.yml) собирает Release и Debug. Перед публикацией проверяются подпись, версия, выравнивание APK и наличие нативных библиотек для обеих архитектур.
+
+Чтобы выпустить версию, обновите `versionName` и `versionCode` в `app/build.gradle.kts`. Отправьте тег, совпадающий с версией APK, или коммит в `main` с точным сообщением вида `Release ZapretMobile v1.1.0`. Успешная сборка добавит APK и `SHA256SUMS.txt` в новый релиз. Файлы уже опубликованных версий сохраняются.
+
+Для обновлений поверх старой установки используйте один и тот же ключ подписи. В GitHub Actions задайте секреты `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` и `KEY_PASSWORD`. Без хранилища ключей сборка использует временную тестовую подпись.

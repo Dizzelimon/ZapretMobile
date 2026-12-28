@@ -19,9 +19,30 @@ object StrategyPresets {
         StrategyPreset(
             id = "split_tlsrec_sni",
             name = "TLSRec + Split SNI (Универсальная)",
-            description = "Разрезает TLS-запись и TCP-сегмент в начале SNI + модификация HTTP. Без зависимости от TTL, стабильно на мобильных сетях и Wi-Fi.",
+            description = "Разрезает TLS-запись и TCP-сегмент в начале SNI + модификация HTTP. Не требует настройки TTL.",
             args = "-r1+s -s1+s -Mh,d",
             tags = listOf("Split", "TLSRec", "Рекомендуется")
+        ),
+        StrategyPreset(
+            id = "video_split_first",
+            name = "Видео • разделение после 1 байта",
+            description = "Первый тест в мобильной сети. Не требует OOB, изменения TTL или поиска SNI.",
+            args = "-Kt -s1",
+            tags = listOf("TLS", "Split")
+        ),
+        StrategyPreset(
+            id = "video_record_first",
+            name = "Видео • короткая TLS-запись",
+            description = "Для сравнения по Wi-Fi и в мобильной сети. Позиции не зависят от длины ClientHello.",
+            args = "-Kt -r1 -s1",
+            tags = listOf("TLSRec", "Split")
+        ),
+        StrategyPreset(
+            id = "video_retry",
+            name = "Видео • повтор при молчании сервера",
+            description = "До трёх попыток TLS. Через 4 с без ответа меняет способ разделения. Последняя попытка использует TTL.",
+            args = "-W4:1:1 -Kt -s1 -At -Kt -r1 -s1 -At -Kt -d1",
+            tags = listOf("TLS", "Auto", "Тест")
         ),
         StrategyPreset(
             id = "disorder_sni",
@@ -33,7 +54,7 @@ object StrategyPresets {
         StrategyPreset(
             id = "oob_sni",
             name = "OOB + TLSRec (Out-of-Band)",
-            description = "Вставка TCP Urgent/OOB-байта на позиции SNI. Часто отлично работает на сотовых операторах.",
+            description = "Вставка TCP Urgent/OOB-байта на позиции SNI. Подходит для сравнения с обычным Split.",
             args = "-o1+s -r1+s -Mh,d",
             tags = listOf("OOB", "TLSRec")
         ),
@@ -48,14 +69,14 @@ object StrategyPresets {
             id = "fake_ttl8_sni",
             name = "Fake TTL 8 + Split SNI",
             description = "Поддельный TLS-пакет с TTL=8 и рандомизацией + сплит по SNI (аналог Flowseal SIMPLE FAKE).",
-            args = "-f-1 -t8 -s1+s -r1+s -n google.com -Qr -Mh,d",
+            args = "-f1 -t8 -s1+s -r1+s -n google.com -Qr -Mh,d",
             tags = listOf("Fake TTL", "Split")
         ),
         StrategyPreset(
             id = "fake_ttl5_disorder",
             name = "Fake TTL 5 + Disorder",
             description = "Низкий TTL=5 с фейком на базе оригинального ClientHello и обратным порядком фрагментов.",
-            args = "-f-1 -t5 -d1+s -r1+s -n www.google.com -Qo -Mh,d",
+            args = "-f1 -t5 -d1+s -r1+s -n www.google.com -Qo -Mh,d",
             tags = listOf("Fake TTL", "Disorder")
         ),
         StrategyPreset(
@@ -90,14 +111,14 @@ object StrategyPresets {
             id = "fake_udp_discord",
             name = "Fake TTL 6 + Split + UDP Fake (Discord)",
             description = "TCP Fake/Split для YouTube/Discord + 2 фейковых UDP-пакета для голосовых каналов Discord.",
-            args = "-f-1 -t6 -s1+s -r1+s -n google.com -Qr -a2 -Mh,d",
+            args = "-f1 -t6 -s1+s -r1+s -n google.com -Qr -a2 -Mh,d",
             tags = listOf("Fake TTL", "UDP Fake", "Discord")
         ),
         StrategyPreset(
             id = "auto_cascade",
             name = "Авто-каскад (Split -> OOB -> Disorder -> Fake)",
             description = "Встроенное автопереключение ciadpi: при RST, ошибке TLS или редиректе автоматически пробует следующую технику.",
-            args = "-s1+s -r1+s -Mh,d -At,r,s -o1+s -r1+s -At,r,s -d1+s -r1+s -At,r,s -f-1 -t7 -s1+s -n google.com -Qr",
+            args = "-s1+s -r1+s -Mh,d -At,r,s -o1+s -r1+s -At,r,s -d1+s -r1+s -At,r,s -f1 -t7 -s1+s -n google.com -Qr",
             tags = listOf("Auto", "Каскад")
         )
     )

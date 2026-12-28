@@ -112,7 +112,8 @@ class FlowsealSyncManager(
                 }
             }
 
-            if (extractedAny || !compiledIncludeHostsFile.exists() || !compiledExcludeHostsFile.exists()) {
+            if (extractedAny || !compiledIncludeHostsFile.isFile || !compiledExcludeHostsFile.isFile ||
+                !compiledIpsetExcludeFile.isFile || !compiledIpsetAllFile.isFile) {
                 val snap = settingsRepo.getSnapshot()
                 rebuildCompiledListsInternal(snap.customIncludeDomains, snap.customExcludeDomains)
                 if (extractedAny) {
@@ -382,15 +383,11 @@ class FlowsealSyncManager(
             fos.flush()
             runCatching { fos.fd.sync() }
         }
-        if (target.exists() && !target.delete()) {
-            // Fallback overwrite if rename over existing fails on filesystem
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
-            return
-        }
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        // Both paths share a directory. Keep the existing rules visible until replacement.
+        try {
+            android.system.Os.rename(tmp.absolutePath, target.absolutePath)
+        } finally {
+            if (tmp.exists()) tmp.delete()
         }
     }
 
