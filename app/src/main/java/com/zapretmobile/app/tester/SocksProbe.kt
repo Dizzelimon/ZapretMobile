@@ -20,7 +20,7 @@ import kotlin.coroutines.resume
 
 internal object SocksProbe {
     const val TARGET = 128 * 1024
-    const val MIN_KBIT = 256L // Diagnostic floor, not a playback guarantee.
+    const val MIN_KBIT = 128L // Diagnostic floor, not a playback guarantee.
     private val range = Regex("""bytes 0-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
 
     // One session only. Never log the query or pass it to the settings repository.
@@ -86,9 +86,17 @@ internal object SocksProbe {
                                 return@use result(false, "HTTP ${r.code}$hint")
                             }
                             val body = r.body ?: return@use result(false, "Нет тела ответа")
-                            if (body.contentType()?.type != "video" ||
-                                !r.header("Content-Encoding", "identity").equals("identity", true)) {
-                                return@use result(false, "Ожидался видеофрагмент без сжатия HTTP")
+                            val contentType = r.header("Content-Type").orEmpty().lowercase()
+                            val rejectedType = contentType.startsWith("text/html") ||
+                                contentType.startsWith("text/plain") ||
+                                contentType.startsWith("application/json") ||
+                                contentType.startsWith("application/xml")
+                            if (rejectedType) {
+                                return@use result(false, "Ответ не является видеопотоком (${contentType.ifBlank { "тип не указан" }})")
+                            }
+                            val encoding = r.header("Content-Encoding").orEmpty().trim().lowercase()
+                            if (encoding.isNotBlank() && encoding != "identity") {
+                                return@use result(false, "Видеопоток пришёл в HTTP-сжатии: $encoding")
                             }
                             if (r.code == 206) {
                                 val match = range.matchEntire(r.header("Content-Range").orEmpty().trim())

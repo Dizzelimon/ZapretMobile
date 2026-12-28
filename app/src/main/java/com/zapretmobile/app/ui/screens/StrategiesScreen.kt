@@ -201,7 +201,7 @@ fun StrategiesScreen(
                         )
                         if (playback.isNotBlank()) {
                             Text(
-                                "Свежая ссылка /videoplayback из браузера на этой сети. По 128 КиБ на стратегию, минимум 256 кбит/с. Ссылка не сохраняется.",
+                                "Свежая ссылка /videoplayback из браузера на этой сети. По 128 КиБ на стратегию, минимум 128 кбит/с. Ссылка не сохраняется.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ZapretColors.TextSecondary
                             )

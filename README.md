@@ -48,6 +48,6 @@ gradle assembleRelease
 
 При каждом push в `main` [GitHub Actions](.github/workflows/build.yml) собирает Release и Debug. Перед публикацией проверяются подпись, версия, выравнивание APK и наличие нативных библиотек для обеих архитектур.
 
-Чтобы выпустить версию, обновите `versionName` и `versionCode` в `app/build.gradle.kts`. Отправьте тег, совпадающий с версией APK, или коммит в `main` с точным сообщением вида `Release ZapretMobile v1.1.0`. Успешная сборка добавит APK и `SHA256SUMS.txt` в новый релиз. Файлы уже опубликованных версий сохраняются.
+Чтобы выпустить версию, обновите `versionName` и `versionCode` в `app/build.gradle.kts`. Отправьте тег, совпадающий с версией APK, или коммит в `main` с точным сообщением вида `Release ZapretMobile v1.2.0`. Успешная сборка добавит APK и `SHA256SUMS.txt` в новый релиз. Файлы уже опубликованных версий сохраняются.
 
 Для обновлений поверх старой установки используйте один и тот же ключ подписи. В GitHub Actions задайте секреты `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` и `KEY_PASSWORD`. Без хранилища ключей сборка использует временную тестовую подпись.
