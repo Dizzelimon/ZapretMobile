@@ -1,0 +1,130 @@
+diff --git a/error.h b/error.h
+index 3f69320..f35f9e1 100644
+--- a/error.h
++++ b/error.h
+@@ -22,7 +22,13 @@
+     errno
+ #endif
+ 
+-#ifdef _WIN32
++#ifdef ZAPRET_MOBILE_JNI
++    #include <string.h>
++    #include <android/log.h>
++    void byedpi_log_emit(int prio, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
++    #define uniperror(str) \
++        byedpi_log_emit(ANDROID_LOG_ERROR, "%s: %s", str, strerror(errno))
++#elif defined(_WIN32)
+     #define uniperror(str) \
+         fprintf(stderr, "%s: %ld\n", str, GetLastError())
+ #else
+@@ -57,7 +63,18 @@ static int unie(int e)
+     return e;
+ }
+ 
+-#ifdef ANDROID_APP
++#ifdef ZAPRET_MOBILE_JNI
++    #define LOG_E -1
++    #define LOG_S 1
++    #define LOG_L 2
++    #define LOG(s, str, ...) do { \
++        if (params.debug >= (s)) { \
++            int _p = ((s) == LOG_E) ? ANDROID_LOG_ERROR : (((s) == LOG_S) ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG); \
++            byedpi_log_emit(_p, str, ##__VA_ARGS__); \
++        } \
++    } while (0)
++    #define LOG_ENABLED (params.debug >= LOG_S)
++#elif defined(ANDROID_APP)
+     #define LOG_E ANDROID_LOG_ERROR
+     #define LOG_S ANDROID_LOG_DEBUG
+     #define LOG_L ANDROID_LOG_VERBOSE
+diff --git a/extend.c b/extend.c
+index 310f6b6..f2b4446 100644
+--- a/extend.c
++++ b/extend.c
+@@ -811,6 +811,11 @@ ssize_t udp_hook(struct eval *val,
+         }
+         pair->dp = dp;
+     }
++    if (dp->rst) {
++        LOG(LOG_S, "drop UDP (QUIC/blocked): addr=%s:%d\n",
++            straddr(*dst).s, ntohs(dst->in.sin_port));
++        return -1;
++    }
+     if (!check_round(dp->rounds, r)) {
+         return send(val->fd, buffer, n, 0);
+     }
+diff --git a/main.c b/main.c
+index 50b7add..9c0c98e 100644
+--- a/main.c
++++ b/main.c
+@@ -709,6 +709,8 @@ void clear_params(char *line, char **argv)
+     for (int i = 0; i < params.need_free_n; i++) {
+         free(params.need_free[i]);
+     }
++    free(params.need_free);
++    params.need_free = 0;
+     params.need_free_n = 0;
+     
+     struct desync_params *dp = params.dp;
+@@ -1331,6 +1333,9 @@ int parse_args(int argc, char **argv)
+     if ((size_t )params.dp_n > sizeof(dp->bit) * 8) {
+         LOG(LOG_E, "too many groups!\n");
+     }
++    if (!params.ipv6) {
++        params.baddr.sa.sa_family = AF_INET;
++    }
+     if (params.baddr.sa.sa_family != AF_INET6) {
+         params.ipv6 = 0;
+     }
+@@ -1338,6 +1343,23 @@ int parse_args(int argc, char **argv)
+     return 0;
+ }
+ 
++void byedpi_reset_state(void)
++{
++    clear_params(0, 0);
++    memset(&params, 0, sizeof(params));
++    params.await_int = 10;
++    params.ipv6 = 1;
++    params.resolve = 1;
++    params.udp = 1;
++    params.max_open = 512;
++    params.bfsize = 16384;
++    params.baddr.in6.sin6_family = AF_INET6;
++    params.laddr.in.sin_family = AF_INET;
++    params.debug = 0;
++    optind = 0;
++    opterr = 0;
++}
++
+ 
+ void dump_all_cache(void)
+ {
+@@ -1399,6 +1421,7 @@ int init(void)
+ }
+ 
+ 
++#ifndef ZAPRET_MOBILE_JNI
+ int main(int argc, char **argv) 
+ {
+     #ifdef _WIN32
+@@ -1461,3 +1484,4 @@ int main(int argc, char **argv)
+     clear_params(cmd_line, argv);
+     return 0;
+ }
++#endif
+diff --git a/proxy.c b/proxy.c
+index 230c964..bf9413a 100644
+--- a/proxy.c
++++ b/proxy.c
+@@ -667,6 +667,10 @@ static inline int transp_conn(struct poolhd *pool, struct eval *val)
+ 
+ static int on_accept(struct poolhd *pool, struct eval *val, int et)
+ {
++    if (et & (POLLHUP | POLLERR)) {
++        pool->brk = 1;
++        return -1;
++    }
+     union sockaddr_u client;
+     struct eval *rval;
+     

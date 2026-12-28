@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ZapretMobile</string>
+    <string name="tile_label">Zapret DPI</string>
+    <string name="notification_channel_name">ZapretMobile VPN</string>
+    <string name="notification_channel_desc">Постоянное уведомление активного локального DPI-туннеля</string>
+    <string name="notification_action_stop">Отключить</string>
+</resources>

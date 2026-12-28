@@ -1,0 +1,18 @@
+Third-party native sources vendored in app/src/main/cpp:
+
+1. hufrea/byedpi (ciadpi)
+   URL: https://github.com/hufrea/byedpi
+   Commit: 306b65d4acb3d9b1bb253974867287fb677b13be
+
+2. heiher/hev-socks5-tunnel
+   URL: https://github.com/heiher/hev-socks5-tunnel
+   Commit: 7e0a318bb157b25f660fdf5477b8e89a13097065
+   Submodules:
+   - src/core (hev-socks5-core): 43a6091b18a5fc006d520f270f97dd7532c24d8b
+   - third-part/hev-task-system: 8c47bfcc579e79a44117949bff2d46242093fa24
+   - third-part/lwip: ae5742fa28faf0337f1c21d19116c99ea8a310e4
+   - third-part/yaml: 0c82efd10dc67b9e7f159d2c7f5d1dc3c1b5bc11
+
+3. Flowseal/zapret-discord-youtube (bundled default lists in app/src/main/assets/flowseal/)
+   URL: https://github.com/Flowseal/zapret-discord-youtube
+   Commit: 88eb5d4a216c6d68ca3acd23a331038b52d3b889 (2026-12-25T12:50:00Z, version 2.0.0)
