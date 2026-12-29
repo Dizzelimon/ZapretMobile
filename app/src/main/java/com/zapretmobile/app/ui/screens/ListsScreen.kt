@@ -66,6 +66,7 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ListsScreen(
+    proxy: Boolean,
     settings: UserSettings,
     listSummaries: List<FlowsealListInfo>,
     isSyncing: Boolean,
@@ -334,7 +335,7 @@ fun ListsScreen(
             }
         }
 
-        item {
+        if (!proxy) item {
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = ZapretColors.Surface),
@@ -391,7 +392,7 @@ fun ListsScreen(
             }
         }
 
-        item {
+        if (!proxy) item {
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = ZapretColors.Surface),

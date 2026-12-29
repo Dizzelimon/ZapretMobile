@@ -30,7 +30,7 @@ index 1fdd46d..f976a44 100644
      buff->offset = 0;
      buff->next = pool->root_buff;
 diff --git a/conev.h b/conev.h
-index 4c5a4c8..ec530f2 100644
+index 4c5a4c8..7dedeed 100644
 --- a/conev.h
 +++ b/conev.h
 @@ -56,8 +56,16 @@ typedef int (*evcb_t)(struct poolhd *, struct eval *, int);
@@ -50,7 +50,7 @@ index 4c5a4c8..ec530f2 100644
      size_t size;
      unsigned int offset;
      ssize_t lock;
-@@ -65,7 +73,29 @@ struct buffer {
+@@ -65,7 +73,32 @@ struct buffer {
      char data[];
  };
  
@@ -58,16 +58,19 @@ index 4c5a4c8..ec530f2 100644
 +#define MEDIA_CHOICES 6
 +#define MEDIA_ATTEMPTS 3
 +#define MEDIA_COOLDOWN 15
++#define MEDIA_BACKOFF 45
++#define MEDIA_HINT_IDLE 600
++#define MEDIA_PROVEN 300
 +#define MEDIA_SLOTS 32
 +#define MEDIA_BULK (128 * 1024)
 +struct media_hint {
 +    struct cache_key key;
 +    char host[256];
 +    int len;
-+    unsigned int epoch, preferred, small, proof;
++    unsigned int epoch, preferred, small, proof, silent;
 +    unsigned int pending[MEDIA_CHOICES];
 +    time_t cooldown[MEDIA_CHOICES];
-+    time_t expires, proven_until;
++    time_t expires, proven_until, recover_until;
 +};
 +
  struct eval {
@@ -80,7 +83,7 @@ index 4c5a4c8..ec530f2 100644
      int fd;    
      int index;
      unsigned long long mod_iter;
-@@ -80,6 +110,7 @@ struct eval {
+@@ -80,6 +113,7 @@ struct eval {
      
      struct eval *pair;
      struct buffer *buff, *sq_buff;
@@ -88,7 +91,7 @@ index 4c5a4c8..ec530f2 100644
      int flag;
      union sockaddr_u addr;
      char *host;
-@@ -125,6 +156,9 @@ struct poolhd {
+@@ -125,6 +159,9 @@ struct poolhd {
      struct eval *tv_start, *tv_end;
      struct buffer *root_buff;
      int buff_count;
@@ -98,7 +101,7 @@ index 4c5a4c8..ec530f2 100644
  };
  
  struct poolhd *init_pool(int count);
-@@ -133,6 +167,7 @@ struct eval *add_event(struct poolhd *pool, evcb_t cb, int fd, int e);
+@@ -133,6 +170,7 @@ struct eval *add_event(struct poolhd *pool, evcb_t cb, int fd, int e);
  
  struct eval *add_pair(struct poolhd *pool, struct eval *val, int sfd, int e);
  
@@ -249,7 +252,7 @@ index 3f69320..f35f9e1 100644
      #define LOG_S ANDROID_LOG_DEBUG
      #define LOG_L ANDROID_LOG_VERBOSE
 diff --git a/extend.c b/extend.c
-index 310f6b6..f745158 100644
+index 310f6b6..bdf9b72 100644
 --- a/extend.c
 +++ b/extend.c
 @@ -204,10 +204,12 @@ static int reconnect(struct poolhd *pool, struct eval *val)
@@ -265,7 +268,7 @@ index 310f6b6..f745158 100644
          client->buff->offset = 0;
      }
      client->round_sent = 0;
-@@ -340,10 +342,176 @@ static void swop_groups(struct desync_params *dpc, struct desync_params *dpn)
+@@ -340,10 +342,218 @@ static void swop_groups(struct desync_params *dpc, struct desync_params *dpn)
  }
  
  
@@ -302,8 +305,8 @@ index 310f6b6..f745158 100644
 +        h->small = 0;
 +        h->proof++;
 +        h->cooldown[i] = 0;
-+        h->proven_until = now + 60;
-+        h->expires = now + 120;
++        h->proven_until = now + MEDIA_PROVEN;
++        h->expires = now + MEDIA_HINT_IDLE;
 +        return;
 +    }
 +    /* A slow sibling may have started before a large transfer succeeded. */
@@ -317,6 +320,19 @@ index 310f6b6..f745158 100644
 +        if (++h->small < 2) return;
 +    }
 +    h->cooldown[i] = now + MEDIA_COOLDOWN;
++    if (!failed) h->silent &= ~(1u << i);
++    /* One bounded probe per new client after an entire silent cycle.
++     * Do not prolong the recovery interval on every probe. */
++    if (failed && !n) h->silent |= 1u << i;
++    if (h->silent == (1u << MEDIA_CHOICES) - 1 && h->recover_until <= now &&
++            remote->choice_count == MEDIA_CHOICES) {
++        unsigned int j = 0;
++        while (j < MEDIA_CHOICES && h->cooldown[j] > now) j++;
++        if (j == MEDIA_CHOICES) {
++            h->recover_until = now + MEDIA_BACKOFF;
++            LOG(LOG_S, "video: backoff server=%u seconds=%d\n", h->epoch, MEDIA_BACKOFF);
++        }
++    }
 +    if (i == h->preferred) {
 +        h->proven_until = 0;
 +        h->small = 0;
@@ -338,6 +354,7 @@ index 310f6b6..f745158 100644
 +static int media_pick(const struct eval *client, const struct media_hint *h)
 +{
 +    time_t now = time(0);
++    if (h->recover_until > now && client->attempt) return -1;
 +    int busy = -1, recovery = -1;
 +    for (unsigned int k = 0; k < client->choice_count; k++) {
 +        unsigned int i = (h->preferred + k) % client->choice_count;
@@ -355,21 +372,49 @@ index 310f6b6..f745158 100644
 +    return client->attempt ? -1 : recovery;
 +}
 +
++/* Only a previous bulk transfer can seed the first choice on a sibling.
++ * Compare the entire suffix after rr<digits>, never share negative evidence. */
++static const char *media_family(const char *name, int len)
++{
++    if (len < 10 || name[0] != 'r' || name[1] != 'r') return NULL;
++    int i = 2;
++    while (i < len && name[i] >= '0' && name[i] <= '9') i++;
++    if (i == 2 || len - i <= 6 || memcmp(name + i, "---sn-", 6)) return NULL;
++    return name + i;
++}
++
 +static struct media_hint *media_slot(struct poolhd *pool, struct eval *client)
 +{
 +    struct cache_key key = {0};
 +    serialize_addr(&client->pair->addr, &key);
 +    time_t now = time(0);
 +    struct media_hint *oldest = pool->hints;
++    const char *family = media_family(client->host, client->host_len);
++    time_t best = 0;
++    unsigned int seed = 0;
 +    for (int i = 0; i < MEDIA_SLOTS; i++) {
 +        struct media_hint *h = &pool->hints[i];
 +        if (h->expires > now && h->len == client->host_len &&
 +                !memcmp(&h->key, &key, sizeof(key)) &&
-+                !memcmp(h->host, client->host, h->len)) return h;
++                !memcmp(h->host, client->host, h->len)) {
++            h->expires = now + MEDIA_HINT_IDLE;
++            return h;
++        }
++        if (family && h->expires > now && h->proven_until > now &&
++                h->proven_until > best && h->key.port == key.port &&
++                h->preferred < client->choice_count) {
++            const char *other = media_family(h->host, h->len);
++            int size = client->host_len - (family - client->host);
++            if (other && h->len - (other - h->host) == size &&
++                    !memcmp(family, other, size)) {
++                seed = h->preferred;
++                best = h->proven_until;
++            }
++        }
 +        if (h->expires < oldest->expires) oldest = h;
 +    }
 +    *oldest = (struct media_hint){ .key = key, .len = client->host_len,
-+        .epoch = ++pool->hint_epoch, .expires = now + 120 };
++        .epoch = ++pool->hint_epoch, .preferred = seed, .expires = now + MEDIA_HINT_IDLE };
 +    memcpy(oldest->host, client->host, client->host_len);
 +    return oldest;
 +}
@@ -442,7 +487,7 @@ index 310f6b6..f745158 100644
      bool before_req = !lav->recv_count && !val->recv_count;
      
      bool can_reconn = ((lav->sq_buff || before_req) && client_alive);
-@@ -416,7 +584,7 @@ static int on_torst(struct poolhd *pool, struct eval *val)
+@@ -416,7 +626,7 @@ static int on_torst(struct poolhd *pool, struct eval *val)
  
  
  int on_timeout(struct poolhd *pool, struct eval *val) {
@@ -451,7 +496,7 @@ index 310f6b6..f745158 100644
          return on_torst(pool, val);
      }
      set_timer(pool, val, params.tls_timeout, TV_TIMEOUT);
-@@ -436,7 +604,7 @@ static int on_response(struct poolhd *pool, struct eval *val,
+@@ -436,7 +646,7 @@ static int on_response(struct poolhd *pool, struct eval *val,
      struct desync_params *dp = params.dp;
      
      char *req = val->pair->sq_buff->data;
@@ -460,7 +505,7 @@ index 310f6b6..f745158 100644
      
      val->pair->dp_mask |= val->pair->dp->bit;
      
-@@ -492,7 +660,7 @@ static int try_set_tls_timer(struct poolhd *pool,
+@@ -492,7 +702,7 @@ static int try_set_tls_timer(struct poolhd *pool,
          }
          ssize_t end = val->tls_rec_size - val->tls_rec_pos;
          if (end <= 0)  {
@@ -469,7 +514,7 @@ index 310f6b6..f745158 100644
              return -1;
          }
          if (pos + end > n) end = n - pos;
-@@ -582,6 +750,15 @@ int connect_hook(struct poolhd *pool, struct eval *val,
+@@ -582,6 +792,15 @@ int connect_hook(struct poolhd *pool, struct eval *val,
  {
      if (!val->dp) {
          struct elem_i *e = cache_get(dst);
@@ -485,7 +530,7 @@ index 310f6b6..f745158 100644
          if (e) {
              val->dp_mask = e->dp_mask;
              val->detect = e->detect;
-@@ -633,7 +810,7 @@ int connect_hook(struct poolhd *pool, struct eval *val,
+@@ -633,7 +852,7 @@ int connect_hook(struct poolhd *pool, struct eval *val,
  }
  
  
@@ -494,7 +539,7 @@ index 310f6b6..f745158 100644
  {
      struct desync_params *dp = find_dp(client, buffer, n, &client->pair->addr);
      if (!dp) {
-@@ -642,6 +819,8 @@ static int setup_conn(struct eval *client, const char *buffer, ssize_t n)
+@@ -642,6 +861,8 @@ static int setup_conn(struct eval *client, const char *buffer, ssize_t n)
      }
      save_hostname(client, buffer, n);
      client->mark = is_tls_chello(buffer, n);
@@ -503,7 +548,7 @@ index 310f6b6..f745158 100644
      client->dp = dp;
      dp->calls++;
      
-@@ -690,8 +869,8 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -690,8 +911,8 @@ ssize_t tcp_send_hook(struct poolhd *pool,
      if (!skip) {
          struct eval *client = remote->pair;
      
@@ -514,7 +559,7 @@ index 310f6b6..f745158 100644
              return -1;
          }
          int r = client->round_count;
-@@ -709,8 +888,17 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -709,8 +930,20 @@ ssize_t tcp_send_hook(struct poolhd *pool,
              return 0;
          }
      }
@@ -525,7 +570,10 @@ index 310f6b6..f745158 100644
 +         * remote byte has arrived. Do not retry application payloads. */
 +        if (!*wait && sn == *n - (ssize_t)off && !remote->recv_count
 +                && single_hello(remote->pair)) {
-+            set_timer(pool, remote, remote->pair->dp->first_reply_ms, TV_TIMEOUT);
++            int ms = remote->pair->dp->first_reply_ms;
++            if (remote->hint && remote->hint_epoch == remote->hint->epoch &&
++                    remote->hint->recover_until > time(0) && ms > 1000) ms = 1000;
++            set_timer(pool, remote, ms, TV_TIMEOUT);
 +        }
 +    }
 +    else if (params.tls_timeout && !*wait && sn >= 0
@@ -534,7 +582,7 @@ index 310f6b6..f745158 100644
          set_timer(pool, remote, params.tls_timeout, TV_TIMEOUT);
      }
      if (sn < 0) {
-@@ -724,9 +912,16 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -724,9 +957,16 @@ ssize_t tcp_send_hook(struct poolhd *pool,
  ssize_t tcp_recv_hook(struct poolhd *pool, 
          struct eval *val, struct buffer *buff)
  {
@@ -553,7 +601,7 @@ index 310f6b6..f745158 100644
              return -1;
          }
          if (get_e() == EAGAIN) {
-@@ -734,8 +929,39 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+@@ -734,8 +974,39 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
          }
          return handle_err(pool, val, get_e());
      }
@@ -594,12 +642,17 @@ index 310f6b6..f745158 100644
      if (val->round_sent == 0) {
          val->round_count++;
          if (val->pair) {
-@@ -754,7 +980,11 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+@@ -754,7 +1025,16 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
      }
      //
      if (val->flag == FLAG_CONN) {
 -        if (val->pair->mark 
 +        if (val->pair->dp->first_reply_ms) {
++            if (val->hint && val->hint_epoch == val->hint->epoch && n > 0) {
++                val->hint->recover_until = 0;
++                val->hint->silent = 0;
++                val->hint->cooldown[val->choice] = 0;
++            }
 +            if (val->tv_type == TV_TIMEOUT && val->tv_ms) remove_timer(pool, val);
 +        }
 +        else if (val->pair->mark && params.tls_timeout
@@ -607,7 +660,7 @@ index 310f6b6..f745158 100644
                  && try_set_tls_timer(pool, val, buff->data, n)) {
              val->pair->mark = 0;
          }
-@@ -765,7 +995,7 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+@@ -765,7 +1045,7 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
          }
          //
          if (val->pair->sq_buff) {
@@ -616,7 +669,7 @@ index 310f6b6..f745158 100644
                  return 0;
              }
              free_first_req(pool, val->pair);
-@@ -804,13 +1034,19 @@ ssize_t udp_hook(struct eval *val,
+@@ -804,13 +1084,19 @@ ssize_t udp_hook(struct eval *val,
              if (!dp) {
                  return -1;
              }

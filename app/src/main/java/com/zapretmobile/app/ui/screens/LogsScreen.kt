@@ -1,5 +1,7 @@
 package com.zapretmobile.app.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -118,10 +120,10 @@ fun LogsScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("ALL" to "Все", "VPN" to "VPN", "CIADPI" to "ciadpi", "TUNNEL" to "Туннель", "SYNC" to "Flowseal").forEach { (tag, label) ->
+            listOf("ALL" to "Все", "PROXY" to "Прокси", "VPN" to "VPN", "CIADPI" to "ciadpi", "TUNNEL" to "Туннель", "SYNC" to "Flowseal").forEach { (tag, label) ->
                 FilterChip(
                     selected = selectedTag == tag,
                     onClick = { selectedTag = tag },
@@ -141,7 +143,7 @@ fun LogsScreen(
             if (filteredLogs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Логи пока пусты.\nПодключите VPN или запустите автоподбор стратегии.",
+                        text = "Логи пока пусты.\nЗапустите службу, VPN или проверку стратегии.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ZapretColors.TextMuted
                     )

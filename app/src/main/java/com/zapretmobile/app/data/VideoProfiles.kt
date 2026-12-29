@@ -8,7 +8,7 @@ object VideoProfiles {
     private const val spaced = "-J20 -s1 -s-13+se -s-8+se -s-3+se"
     private const val early = "-J20 -r1 -r-13+se -s6 -s-3+se"
 
-    // Tester runs one isolated technique at a time. Only the VPN uses the chain.
+    // Tester runs one isolated technique at a time. The proxy and VPN use the chain.
     val trials = listOf(
         VideoProfile("video_plain", "Без изменений TLS", scope),
         VideoProfile("video_records", "Три границы TLS", "$scope $records"),

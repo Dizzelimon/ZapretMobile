@@ -97,7 +97,7 @@ class StrategyTester(
         val servers = if (recentServers) VideoServerProbe.recent(AppLogger.videoHosts()) else emptyList()
         if (recentServers && servers.isEmpty()) {
             _state.value = StrategyTestState(statusMessage =
-                "Узлы видео пока не найдены. Включите VPN, откройте ролик в YouTube на 10 секунд и вернитесь сюда.")
+                "Узлы видео пока не найдены. Включите службу или VPN, откройте ролик на 10 секунд и вернитесь сюда.")
             return
         }
         val cleanDomains = when {

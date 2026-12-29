@@ -111,6 +111,13 @@ object ByeDpiArgsBuilder {
         return args.toTypedArray()
     }
 
+    fun buildProxyArgs(port: Int, settings: UserSettings, syncManager: FlowsealSyncManager): Array<String> {
+        // Only built-in presets can configure the private SOCKS backend.
+        // Never allow custom listener, bind, proxy or UDP options in service mode.
+        val local = settings.copy(useCustomArgs = false, blockQuic = false)
+        return arrayOf("-U") + buildVpnArgs("127.0.0.1", port, local, syncManager)
+    }
+
     /** -A starts a new group. Its filters are not inherited from the previous group. */
     internal fun scopedStrategy(tokens: List<String>, option: String, file: File): List<String> {
         val scope = listOf(option, file.absolutePath)

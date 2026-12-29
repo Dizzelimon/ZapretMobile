@@ -1,5 +1,14 @@
 package com.zapretmobile.app.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import com.zapretmobile.app.VideoActivity
+import com.zapretmobile.app.vpn.LoopbackProxy
+import com.zapretmobile.app.vpn.LocalProxyService
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -64,6 +73,10 @@ import com.zapretmobile.app.vpn.VpnStatus
 
 @Composable
 fun HomeScreen(
+    proxy: Boolean,
+    boot: Boolean,
+    onSelectMode: (Boolean) -> Unit,
+    onBoot: (Boolean) -> Unit,
     vpnState: VpnRuntimeState,
     settings: UserSettings,
     listSummaries: List<FlowsealListInfo>,
@@ -89,9 +102,9 @@ fun HomeScreen(
     )
 
     val statusText = when (vpnState.status) {
-        VpnStatus.RUNNING -> "Подключено (обход активен)"
-        VpnStatus.STARTING -> "Запуск туннеля и ciadpi..."
-        VpnStatus.STOPPING -> "Остановка туннеля..."
+        VpnStatus.RUNNING -> if (proxy) "Прокси запущен" else "VPN подключён"
+        VpnStatus.STARTING -> if (proxy) "Запуск прокси…" else "Запуск VPN…"
+        VpnStatus.STOPPING -> "Остановка…"
         VpnStatus.ERROR -> "Ошибка запуска"
         VpnStatus.STOPPED -> "Отключено"
     }
@@ -118,7 +131,7 @@ fun HomeScreen(
                     color = ZapretColors.TextPrimary
                 )
                 Text(
-                    text = "No-root DPI обход • Flowseal + ByeDPI",
+                    text = if (proxy) "Локальный прокси без VPN" else "VPN на устройстве",
                     style = MaterialTheme.typography.bodySmall,
                     color = ZapretColors.TextSecondary
                 )
@@ -129,13 +142,20 @@ fun HomeScreen(
                 border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f))
             ) {
                 Text(
-                    text = if (isConnected) "ONLINE" else "OFFLINE",
+                    text = if (isConnected) "ВКЛ" else "ВЫКЛ",
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     color = accentColor,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(selected = proxy, enabled = !isBusy && !isConnected,
+                onClick = { onSelectMode(true) }, label = { Text("Служба без VPN") })
+            FilterChip(selected = !proxy, enabled = !isBusy && !isConnected,
+                onClick = { onSelectMode(false) }, label = { Text("VPN") })
         }
 
         Card(
@@ -226,7 +246,26 @@ fun HomeScreen(
                     }
                 }
 
+                if (proxy) {
+                    val count by LocalProxyService.connections.collectAsState()
+                    Spacer(Modifier.height(6.dp))
+                    Text(if (isConnected) "Подключений через службу • $count" else "Сначала запустите службу",
+                        color = ZapretColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(10.dp))
+                    val context = LocalContext.current
+                    Button(
+                        onClick = { context.startActivity(Intent(context, VideoActivity::class.java)) },
+                        enabled = isConnected, modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = ZapretColors.PrimaryContainer, contentColor = ZapretColors.Primary)
+                    ) { Text("Открыть YouTube") }
+                    Text("Встроенный просмотр через Wi‑Fi или мобильную сеть. Для официального приложения выберите VPN.",
+                        color = ZapretColors.TextSecondary, style = MaterialTheme.typography.bodySmall)
+                }
                 if (isConnected) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Для смены режима сначала отключите текущий.", style = MaterialTheme.typography.bodySmall, color = ZapretColors.TextMuted)
+                }
+                if (isConnected && !proxy) {
                     Spacer(Modifier.height(16.dp))
                     Row(
                         modifier = Modifier
@@ -242,6 +281,8 @@ fun HomeScreen(
                 }
             }
         }
+
+        if (proxy) ProxySettings(boot, onBoot)
 
         Button(
             onClick = onOpenAutoTest,
@@ -375,7 +416,7 @@ fun HomeScreen(
             }
         }
 
-        Card(
+        if (!proxy) Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenLists),
@@ -430,5 +471,34 @@ private fun formatTraffic(bytes: Long): String {
         bytes < 1024L * 1024L -> String.format("%.1f КБ", bytes / 1024.0)
         bytes < 1024L * 1024L * 1024L -> String.format("%.2f МБ", bytes / (1024.0 * 1024.0))
         else -> String.format("%.2f ГБ", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+@Composable
+private fun ProxySettings(boot: Boolean, onBoot: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = ZapretColors.Surface),
+        border = BorderStroke(1.dp, ZapretColors.Border)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Запускать службу после перезагрузки", modifier = Modifier.weight(1f),
+                    color = ZapretColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = boot, onCheckedChange = onBoot)
+            }
+            Text("Для других приложений", color = ZapretColors.TextPrimary, style = MaterialTheme.typography.titleMedium)
+            Text("${LoopbackProxy.HOST}   •   порт ${LoopbackProxy.PORT}", fontFamily = FontFamily.Monospace, color = ZapretColors.Primary)
+            Text("При необходимости укажите HTTP-прокси в приложении или в настройках сети Wi‑Fi → Изменить → Прокси → Вручную. Некоторые приложения игнорируют прокси.",
+                style = MaterialTheme.typography.bodySmall, color = ZapretColors.TextSecondary)
+            Text("Если настроили прокси в Wi‑Fi, перед остановкой службы верните «Прокси → Нет», иначе сеть может перестать работать.",
+                style = MaterialTheme.typography.bodySmall, color = ZapretColors.Warning)
+            OutlinedButton(onClick = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                    .onFailure { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+            }, modifier = Modifier.fillMaxWidth()) { Text("Настройки Wi‑Fi", color = ZapretColors.Primary) }
+        }
     }
 }

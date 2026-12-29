@@ -58,6 +58,7 @@ import com.zapretmobile.app.ui.theme.ZapretColors
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StrategiesScreen(
+    proxy: Boolean,
     settings: UserSettings,
     testerState: StrategyTestState,
     autoLaunchTest: Boolean,
@@ -102,7 +103,7 @@ fun StrategiesScreen(
             )
         }
 
-        item {
+        if (!proxy) item {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = ZapretColors.Surface),
@@ -307,7 +308,7 @@ fun StrategiesScreen(
             }
         }
 
-        item {
+        if (!proxy) item {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = ZapretColors.Surface),

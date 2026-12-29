@@ -234,18 +234,27 @@ with socket.create_server((ip,0)) as srv:
             assert exactly(client,131072)==b'x'*131072
         transfer(first,539)
         transfer(first,6074)
+        transfer(b'rr12---sn-fixture.googlevideo.com',131072)
         transfer(other,131072)
         transfer(first,131072)
-    assert choices()==[(str(i),'1') for i in range(1,7)]+[('6','1'),('6','1'),('1','2'),('6','1')], choices()
-    print('PASS next video skips three failed choices, keeps working method despite two short closes, isolates SNI')
+    assert choices()==[(str(i),'1') for i in range(1,7)]+[('6','1'),('6','1'),('6','2'),('1','3'),('6','1')], choices()
+    print('PASS next video skips three failed choices, keeps working method despite two short closes, seeds exact siblings only')
 
     with proxy(*flags(core)) as port, ExitStack() as stack:
         for count in (3,3,1):
             with closing(request(port,dst)[0]) as client:
                 silent(client, count, stack)
-    assert [m for m,_ in choices()][:6]==list('123456') and len(choices())==7,choices()
-    assert transcript[0].count('video: zero')==7
-    print('PASS all six silent, only one recovery attempt on the next client')
+        # The old 15-second cooldown has elapsed, but the endpoint is still silent.
+        time.sleep(16)
+        with closing(request(port,dst)[0]) as client:
+            silent(client, 1, stack)
+        transfer(first,131072)
+        with closing(request(port,dst)[0]) as client:
+            silent(client, 3, stack)
+    assert [m for m,_ in choices()][:6]==list('123456') and len(choices())==12,choices()
+    assert transcript[0].count('video: zero')==11
+    assert transcript[0].count('video: backoff')==1
+    print('PASS recovery lasts beyond the old cooldown, normal retries resume on reply')
 
     # Three application requests in parallel, not three proxy probes. The
     # second gets data, the first is cancelled and the third times out later.

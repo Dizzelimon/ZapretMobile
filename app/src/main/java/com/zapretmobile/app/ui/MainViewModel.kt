@@ -20,6 +20,8 @@ import com.zapretmobile.app.sync.SyncResult
 import com.zapretmobile.app.tester.StrategyTestResult
 import com.zapretmobile.app.tester.StrategyTestState
 import com.zapretmobile.app.tester.StrategyTester
+import com.zapretmobile.app.vpn.ServiceMode
+import com.zapretmobile.app.vpn.ZapretTileService
 import com.zapretmobile.app.vpn.VpnRuntimeState
 import com.zapretmobile.app.vpn.VpnStateHolder
 import com.zapretmobile.app.vpn.VpnStatus
@@ -89,17 +91,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return syncManager.readListPreview(fileName, maxLines = 300)
     }
 
+    private val _proxy: MutableStateFlow<Boolean> = MutableStateFlow(ServiceMode.proxy(app))
+    val proxy: StateFlow<Boolean> = _proxy.asStateFlow()
+    private val _boot = MutableStateFlow(ServiceMode.atBoot(app))
+    val boot: StateFlow<Boolean> = _boot.asStateFlow()
+
+    fun selectMode(proxy: Boolean) {
+        if (ServiceMode.select(app, proxy)) {
+            _proxy.value = proxy
+            _boot.value = ServiceMode.atBoot(app)
+            ZapretTileService.requestSync(app)
+        } else {
+            _snackbarEvents.tryEmit("Дождитесь остановки службы")
+        }
+    }
+
+    fun setBoot(enabled: Boolean) {
+        ServiceMode.setBoot(app, enabled)
+        _boot.value = ServiceMode.atBoot(app)
+    }
+
     fun startVpnService() {
-        ContextCompat.startForegroundService(app, ZapretVpnService.startIntent(app))
+        try {
+            ContextCompat.startForegroundService(app, ServiceMode.command(app, ZapretVpnService.ACTION_START))
+        } catch (e: RuntimeException) {
+            VpnStateHolder.setError("Android не разрешил запуск службы")
+            AppLogger.e("APP", "Ошибка запуска", e)
+        }
     }
 
     fun stopVpnService() {
-        app.startService(ZapretVpnService.stopIntent(app))
+        app.startService(ServiceMode.command(app, ZapretVpnService.ACTION_STOP))
     }
 
     fun restartVpnIfActive() {
         if (vpnState.value.status == VpnStatus.RUNNING || vpnState.value.status == VpnStatus.STARTING) {
-            ContextCompat.startForegroundService(app, ZapretVpnService.restartIntent(app))
+            ContextCompat.startForegroundService(app, ServiceMode.command(app, ZapretVpnService.ACTION_RESTART))
         }
     }
 
@@ -124,6 +151,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (result.successCount == 0) return@launch
             if (result.videoOnly) {
                 settingsRepo.setVideoProfile(VideoProfiles.prefer(result.presetId).id)
+            } else if (result.isCustom && proxy.value) {
+                _snackbarEvents.tryEmit("Ручные флаги доступны только в режиме VPN")
+                return@launch
             } else if (result.isCustom) {
                 settingsRepo.setCustomArgs(true, result.args)
             } else {
@@ -140,7 +170,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBlockQuic(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.setBlockQuic(enabled)
-            restartVpnIfActive()
+            if (!proxy.value) restartVpnIfActive()
         }
     }
 
@@ -182,7 +212,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             settingsRepo.setDnsServer(value)
-            restartVpnIfActive()
+            if (!proxy.value) restartVpnIfActive()
             _snackbarEvents.tryEmit("DNS обновлён: ${dns.trim().ifEmpty { "1.1.1.1" }}")
         }
     }
@@ -201,14 +231,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setSplitTunnelMode(mode: SplitTunnelMode) {
         viewModelScope.launch {
             settingsRepo.setSplitTunnelMode(mode)
-            restartVpnIfActive()
+            if (!proxy.value) restartVpnIfActive()
         }
     }
 
     fun setSelectedAppPackages(packages: Set<String>) {
         viewModelScope.launch {
             settingsRepo.setSelectedAppPackages(packages)
-            restartVpnIfActive()
+            if (!proxy.value) restartVpnIfActive()
             _snackbarEvents.tryEmit("Список приложений обновлён (${packages.size})")
         }
     }

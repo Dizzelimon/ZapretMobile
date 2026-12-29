@@ -32,11 +32,18 @@ class ZapretTileService : TileService() {
         super.onClick()
         val current = VpnStateHolder.state.value
         if (current.status == VpnStatus.RUNNING || current.status == VpnStatus.STARTING) {
-            startService(ZapretVpnService.stopIntent(this))
+            startService(ServiceMode.command(this, ZapretVpnService.ACTION_STOP))
             syncTileUi()
             return
         }
 
+        if (current.status == VpnStatus.STOPPING) return
+        if (ServiceMode.proxy(this)) {
+            runCatching { ContextCompat.startForegroundService(this, ServiceMode.command(this, ZapretVpnService.ACTION_START)) }
+                .onFailure { VpnStateHolder.setError("Запустите службу из приложения") }
+            syncTileUi()
+            return
+        }
         // Check whether user already granted Android VpnService consent
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent == null) {
@@ -69,7 +76,7 @@ class ZapretTileService : TileService() {
         when (state.status) {
             VpnStatus.RUNNING -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.subtitle = state.activeStrategyName.ifBlank { "Активен" }
+                tile.subtitle = if (ServiceMode.proxy(this)) "Прокси • 8080" else "VPN"
             }
             VpnStatus.STARTING, VpnStatus.STOPPING -> {
                 tile.state = Tile.STATE_ACTIVE
@@ -77,7 +84,7 @@ class ZapretTileService : TileService() {
             }
             VpnStatus.STOPPED, VpnStatus.ERROR -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.subtitle = "Отключён"
+                tile.subtitle = if (ServiceMode.proxy(this)) "Служба выключена" else "VPN выключен"
             }
         }
         tile.updateTile()

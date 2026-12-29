@@ -86,7 +86,7 @@ object AppLogger {
         if (videoRows.isEmpty()) return@synchronized ""
         val totals = _videoStats.value
         buildString {
-            appendLine("Zapret Video 3 • с начала сеанса или очистки")
+            appendLine("Zapret Video 4 • с начала сеанса или очистки")
             appendLine("≥128 КиБ ${totals.bulk} · коротких ${totals.partial} · без ответа ${totals.zero} · отмен ${totals.cancelled} · повторов ${totals.retries}")
             if (methodOrder.isNotEmpty()) {
                 appendLine(methodOrder.mapIndexed { i, id -> "${i+1}=${id.removePrefix("video_")}" }.joinToString(" "))

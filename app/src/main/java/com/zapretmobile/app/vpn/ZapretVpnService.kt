@@ -79,6 +79,7 @@ class ZapretVpnService : VpnService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var ownsEngine = false
     private val lifecycleMutex = Mutex()
 
     private lateinit var settingsRepo: AppSettingsRepository
@@ -106,6 +107,11 @@ class ZapretVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ServiceMode.proxy(this) || !ServiceMode.claim(this)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        ownsEngine = true
         when (intent?.action) {
             ACTION_STOP -> {
                 serviceScope.launch {
@@ -134,6 +140,7 @@ class ZapretVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        if (!ownsEngine) return super.onRevoke()
         AppLogger.w(TAG, "Система отозвала права VPN (onRevoke), выполняем остановку")
         serviceScope.launch {
             stopVpnInternal(stopService = true)
@@ -142,6 +149,10 @@ class ZapretVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (!ownsEngine) {
+            serviceScope.cancel()
+            return super.onDestroy()
+        }
         runCatching { unregisterNetworkMonitor() }
         monitorJob?.cancel()
         runCatching { HevTunnelNative.TProxyStopService() }
@@ -156,6 +167,7 @@ class ZapretVpnService : VpnService() {
         }
         ZapretTileService.requestSync(this)
         serviceScope.cancel()
+        ServiceMode.release(this)
         super.onDestroy()
     }
 

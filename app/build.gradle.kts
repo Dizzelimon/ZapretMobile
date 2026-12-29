@@ -64,8 +64,8 @@ android {
     buildTypes {
         release {
             if (videoPreview) {
-                applicationIdSuffix = ".test3.video"
-                versionNameSuffix = "-video.3"
+                applicationIdSuffix = ".test4.video"
+                versionNameSuffix = "-video.4"
             }
             isMinifyEnabled = true
             isShrinkResources = true
@@ -117,6 +117,7 @@ dependencies {
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")

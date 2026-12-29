@@ -119,6 +119,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestVpnConsentAndStart() {
+        if (viewModel.proxy.value) {
+            viewModel.startVpnService()
+            return
+        }
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
             vpnPermissionLauncher.launch(prepareIntent)
@@ -149,7 +153,10 @@ private fun ZapretMainApp(
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var autoLaunchTest by remember { mutableStateOf(false) }
 
-    val settings by viewModel.settings.collectAsState()
+    val proxy by viewModel.proxy.collectAsState()
+    val boot by viewModel.boot.collectAsState()
+    val saved by viewModel.settings.collectAsState()
+    val settings = if (proxy) saved.copy(useCustomArgs = false, blockQuic = false) else saved
     val vpnState by viewModel.vpnState.collectAsState()
     val testerState by viewModel.testerState.collectAsState()
     val logs by viewModel.logs.collectAsState()
@@ -197,6 +204,10 @@ private fun ZapretMainApp(
         ) {
             when (NavTab.entries[selectedTabIndex]) {
                 NavTab.HOME -> HomeScreen(
+                    proxy = proxy,
+                    boot = boot,
+                    onSelectMode = viewModel::selectMode,
+                    onBoot = viewModel::setBoot,
                     vpnState = vpnState,
                     settings = settings,
                     listSummaries = listSummaries,
@@ -212,6 +223,7 @@ private fun ZapretMainApp(
                 )
 
                 NavTab.STRATEGIES -> StrategiesScreen(
+                    proxy = proxy,
                     settings = settings,
                     testerState = testerState,
                     autoLaunchTest = autoLaunchTest,
@@ -227,6 +239,7 @@ private fun ZapretMainApp(
                 )
 
                 NavTab.LISTS -> ListsScreen(
+                    proxy = proxy,
                     settings = settings,
                     listSummaries = listSummaries,
                     isSyncing = isSyncing,
