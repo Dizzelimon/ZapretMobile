@@ -247,6 +247,15 @@ private fun ZapretMainApp(
 
                 NavTab.LOGS -> LogsScreen(
                     logs = logs,
+                    onCopyVideo = {
+                        val txt = viewModel.exportVideoText()
+                        if (txt.isBlank()) {
+                            scope.launch { snackbarHostState.showSnackbar("Пока нет подключений к видеосерверам") }
+                        } else {
+                            onCopyText(txt)
+                            scope.launch { snackbarHostState.showSnackbar("Отчёт по видео скопирован без адресов и имён сайтов") }
+                        }
+                    },
                     onCopyLogs = {
                         val txt = viewModel.exportLogsText()
                         if (txt.isBlank()) {

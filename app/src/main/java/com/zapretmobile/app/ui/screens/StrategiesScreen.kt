@@ -167,7 +167,7 @@ fun StrategiesScreen(
                         color = ZapretColors.TextPrimary
                     )
                     Text(
-                        text = "Авто пробует до трёх способов для googlevideo.com. Проверка TLS на двух последних серверах помогает выбрать первый способ. Воспроизведение проверьте в YouTube.",
+                        text = "Авто выбирает из шести способов для googlevideo.com. На одно подключение даётся до трёх попыток. Проверка TLS на двух последних серверах помогает выбрать первый способ. Воспроизведение проверьте в YouTube.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ZapretColors.TextSecondary
                     )

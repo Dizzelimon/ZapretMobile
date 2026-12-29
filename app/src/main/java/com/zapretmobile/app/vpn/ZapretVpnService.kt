@@ -185,7 +185,7 @@ class ZapretVpnService : VpnService() {
                     syncManager = syncManager,
                     debugLevel = 1
                 )
-                AppLogger.resetVideo()
+                AppLogger.resetVideo(settings.videoProfile)
                 AppLogger.i(TAG, "Запуск ciadpi: ${args.joinToString(" ")}")
 
                 byeDpiExitCode = 0

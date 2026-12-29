@@ -47,7 +47,7 @@ jobs:
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/package-info.txt"
-          grep "^package: name='com.zapretmobile.app.test2.video' " "$RUNNER_TEMP/package-info.txt"
+          grep "^package: name='com.zapretmobile.app.test3.video' " "$RUNNER_TEMP/package-info.txt"
           unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-files.txt"
           for abi in arm64-v8a armeabi-v7a; do
             for lib in byedpi byedpi_tester hev-socks5-tunnel; do
@@ -55,11 +55,11 @@ jobs:
             done
           done
           mkdir -p dist
-          cp "$apk" dist/ZapretVideo-1.2.0-test2.apk
+          cp "$apk" dist/ZapretVideo-1.2.0-test3.apk
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ZapretVideo-test
+          name: ZapretVideo-test3
           path: dist/
           if-no-files-found: error

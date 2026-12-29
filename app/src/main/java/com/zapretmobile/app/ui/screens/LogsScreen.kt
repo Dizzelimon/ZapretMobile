@@ -44,6 +44,7 @@ import com.zapretmobile.app.ui.theme.ZapretColors
 fun LogsScreen(
     logs: List<LogEntry>,
     onCopyLogs: () -> Unit,
+    onCopyVideo: () -> Unit,
     onClearLogs: () -> Unit
 ) {
     var selectedTag by remember { mutableStateOf("ALL") }
@@ -82,11 +83,21 @@ fun LogsScreen(
             )
         }
 
+        Button(
+            onClick = onCopyVideo,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Скопировать отчёт по видео")
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Button(
+            OutlinedButton(
                 onClick = onCopyLogs,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(12.dp)

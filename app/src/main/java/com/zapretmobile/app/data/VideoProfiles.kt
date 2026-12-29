@@ -1,6 +1,6 @@
 package com.zapretmobile.app.data
 
-data class VideoProfile(val id: String, val title: String, val args: String)
+data class VideoProfile(val id: String, val title: String, val args: String, val methods: List<String> = emptyList())
 
 object VideoProfiles {
     private const val scope = "-Kt -V443 -H:googlevideo.com"
@@ -18,14 +18,19 @@ object VideoProfiles {
         VideoProfile("video_disorder", "Обратный порядок", "$scope -d1 -s-8+se")
     )
     private val byId = trials.associateBy { it.id }
-    private val defaultOrder = listOf("video_disorder", "video_spaced", "video_records")
+    private val defaultOrder = listOf(
+        "video_disorder", "video_inside", "video_early",
+        "video_plain", "video_spaced", "video_records"
+    )
     private fun chain(id: String, order: List<String>, title: String): VideoProfile {
-        val args = order.distinct().take(3).mapIndexed { index, method ->
-            val timeout = if (index < 2) 2500 else 4500
+        // The native selector shares results between sockets, with at most
+        // three attempts on any one socket, even if all six are available.
+        val methods = order.distinct()
+        val args = methods.joinToString(" -At ") { method ->
             // Repeat scope on every group. A new -A does not inherit filters.
-            "$scope -k -G$timeout" + byId.getValue(method).args.removePrefix(scope)
-        }.joinToString(" -At ")
-        return VideoProfile(id, title, args)
+            "$scope -k -G1600" + byId.getValue(method).args.removePrefix(scope)
+        }
+        return VideoProfile(id, title, args, methods)
     }
 
     val retry = chain("video_adaptive", defaultOrder, "Авто по видеосерверу")

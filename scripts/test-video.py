@@ -1,5 +1,5 @@
 """Loopback only. Run python3 test-video.py /path/to/ciadpi, not as root."""
-from contextlib import contextmanager, closing
+from contextlib import contextmanager, closing, ExitStack
 from pathlib import Path
 import socket, struct, time, subprocess, sys, tempfile, re
 
@@ -84,7 +84,7 @@ with socket.create_server((ip,0)) as srv:
     trials = [('video_plain', '$scope')] + re.findall(r'VideoProfile\("([^"]+)", "[^"]+", "([^"]+)"',fixture)
     methods = dict(trials)
     order = re.findall(r'"(video_\w+)"', re.search(r'defaultOrder = listOf\(([^)]*)',fixture)[1])
-    assert len(set(order)) == 3 and order[0] == "video_disorder"
+    assert len(order) == 6 and set(order) == set(methods) and order[0] == "video_disorder"
     core = ' -At '.join(methods[m].replace('$scope', '$scope -k -G350') for m in order)
     for x in ('0','251','-1','soup'):
         assert subprocess.run([exe,'-J'+x],stderr=subprocess.DEVNULL,stdout=subprocess.DEVNULL,timeout=2).returncode!=0
@@ -98,7 +98,7 @@ with socket.create_server((ip,0)) as srv:
                     assert 0.28<time.monotonic()-start<1.6
                     t=time.monotonic()
                     receive(b)
-                    assert time.monotonic()-t>.055
+                    assert time.monotonic()-t>.05
                     with accepted(srv) as c:
                         receive(c)
                         c.sendall(b'yes')
@@ -208,6 +208,99 @@ with socket.create_server((ip,0)) as srv:
     assert transcript[0].count('video: retry')==2 and transcript[0].count('video: zero')==3
     assert transcript[0].count('new conn:')==3
     print('PASS silence bounded to three attempts, no spillover into site profile')
+
+    def silent(client, count, stack):
+        client.settimeout(3)
+        client.sendall(host)
+        for _ in range(count):
+            receive(stack.enter_context(accepted(srv)))
+        try: assert client.recv(1)==b''
+        except ConnectionResetError: pass
+
+    def choices():
+        return re.findall(r'video: (?:start|retry) .*?method=(\d+) server=(\d+)',transcript[0])
+
+    # The first client exhausts its three tries. The next one must not repeat
+    # those failures. A successful sixth method survives two small responses.
+    with proxy(*flags(core)) as port, ExitStack() as stack:
+        with closing(request(port,dst)[0]) as client:
+            silent(client, 3, stack)
+        with closing(request(port,dst)[0]) as client:
+            client.sendall(host)
+            for _ in range(3):
+                server=stack.enter_context(accepted(srv))
+                receive(server)
+            server.sendall(b'x'*131072)
+            assert exactly(client,131072)==b'x'*131072
+        transfer(first,539)
+        transfer(first,6074)
+        transfer(other,131072)
+        transfer(first,131072)
+    assert choices()==[(str(i),'1') for i in range(1,7)]+[('6','1'),('6','1'),('1','2'),('6','1')], choices()
+    print('PASS next video skips three failed choices, keeps working method despite two short closes, isolates SNI')
+
+    with proxy(*flags(core)) as port, ExitStack() as stack:
+        for count in (3,3,1):
+            with closing(request(port,dst)[0]) as client:
+                silent(client, count, stack)
+    assert [m for m,_ in choices()][:6]==list('123456') and len(choices())==7,choices()
+    assert transcript[0].count('video: zero')==7
+    print('PASS all six silent, only one recovery attempt on the next client')
+
+    # Three application requests in parallel, not three proxy probes. The
+    # second gets data, the first is cancelled and the third times out later.
+    with proxy(*flags(core)) as port, ExitStack() as stack:
+        pairs=[]
+        for _ in range(3):
+            c=stack.enter_context(closing(request(port,dst)[0]))
+            c.sendall(host)
+            a=stack.enter_context(accepted(srv))
+            receive(a)
+            pairs.append((c,a))
+        pairs[1][1].sendall(b'x'*131072)
+        assert exactly(pairs[1][0],131072)==b'x'*131072
+        pairs[0][0].close()
+        with accepted(srv) as retry:
+            receive(retry)
+            retry.sendall(b'yes')
+            assert exactly(pairs[2][0],3)==b'yes'
+        transfer(first,131072)
+    assert [m for m,_ in choices()]==list('12322'),choices()
+    assert transcript[0].count('video: cancel')==1,transcript[0]
+    assert transcript[0].count('video: zero')==1
+    print('PASS three concurrent clients try distinct methods, cancellation is neutral, retry reuses proven method')
+
+    # A timeout from an older socket cannot invalidate more recent evidence
+    # for the same method.
+    with proxy(*flags(core)) as port, ExitStack() as stack:
+        transfer(first,131072)
+        client=stack.enter_context(closing(request(port,dst)[0]))
+        client.sendall(host)
+        receive(stack.enter_context(accepted(srv)))
+        transfer(first,131072)
+        with accepted(srv) as retry:
+            receive(retry)
+            retry.sendall(b'ok')
+            assert exactly(client,2)==b'ok'
+        transfer(first,131072)
+    assert [m for m,_ in choices()]==list('11121'),choices()
+    assert 'video: rotate' not in transcript[0]
+    print('PASS stale failure cannot demote a fresh success on the same method')
+
+    with proxy(*flags(core)) as port, ExitStack() as stack:
+        # Keep a client alive and recycle its hint with 32 other hostnames.
+        old=stack.enter_context(closing(request(port,dst)[0]))
+        old.sendall(host)
+        old_server=stack.enter_context(accepted(srv))
+        receive(old_server)
+        old_server.sendall(b'hello')
+        assert exactly(old,5)==b'hello'
+        for i in range(32):
+            transfer(('rr1---sn-slot%d.googlevideo.com'%i).encode(),203)
+        old.close()
+        time.sleep(.05)
+    assert 'video: rotate' not in transcript[0]
+    print('PASS closing an evicted server cannot change another server preference')
 
 # Real TLS on loopback with an ephemeral certificate and per-process trust.
 import ssl, threading

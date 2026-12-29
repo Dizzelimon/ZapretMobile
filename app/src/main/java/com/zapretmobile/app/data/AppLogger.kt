@@ -33,9 +33,11 @@ data class LogEntry(
 /** Native events count upstream TCP attempts, never decoded media or playback. */
 data class VideoStats(
     val zero: Int = 0, val partial: Int = 0, val bulk: Int = 0,
-    val retries: Int = 0, val rotations: Int = 0
+    val retries: Int = 0, val rotations: Int = 0, val cancelled: Int = 0, val starts: Int = 0
 ) {
     fun withEvent(line: String): VideoStats = when (line.substringAfter("video: ").substringBefore(' ')) {
+        "start" -> copy(starts = starts + 1)
+        "cancel" -> copy(cancelled = cancelled + 1)
         "zero" -> copy(zero = zero + 1)
         "partial" -> copy(partial = partial + 1)
         "bulk" -> copy(bulk = bulk + 1)
@@ -54,9 +56,47 @@ object AppLogger {
     private val _videoStats = MutableStateFlow(VideoStats())
     val videoStats = _videoStats.asStateFlow()
     fun videoHosts() = synchronized(lock) { endpoints.values.toList() }
-    fun resetVideo() = synchronized(lock) {
+    // Only numeric session IDs, profile indices and counters leave this map.
+    // No addresses, hostnames, raw log text or file descriptors in the report.
+    private val videoRows = linkedMapOf<Pair<Int, Int>, VideoStats>()
+    private val eventKey = Regex(""" method=([1-6]) server=([0-9]+)$""")
+    private var methodOrder = emptyList<String>()
+    fun resetVideo(profile: VideoProfile? = null) = synchronized(lock) {
+        methodOrder = profile?.methods.orEmpty()
+        clearVideoCounters()
+    }
+
+    private fun clearVideoCounters() {
+        videoRows.clear()
         endpoints.clear()
         _videoStats.value = VideoStats()
+    }
+
+    private fun recordVideo(message: String) {
+        _videoStats.value = _videoStats.value.withEvent(message)
+        val match = eventKey.find(message) ?: return
+        val server = match.groupValues[2].toIntOrNull() ?: return
+        val key = server to match.groupValues[1].toInt()
+        val stats = videoRows.remove(key) ?: VideoStats()
+        videoRows[key] = stats.withEvent(message)
+        if (videoRows.size > 48) videoRows.remove(videoRows.keys.first())
+    }
+
+    fun exportVideoText(): String = synchronized(lock) {
+        if (videoRows.isEmpty()) return@synchronized ""
+        val totals = _videoStats.value
+        buildString {
+            appendLine("Zapret Video 3 • с начала сеанса или очистки")
+            appendLine("≥128 КиБ ${totals.bulk} · коротких ${totals.partial} · без ответа ${totals.zero} · отмен ${totals.cancelled} · повторов ${totals.retries}")
+            if (methodOrder.isNotEmpty()) {
+                appendLine(methodOrder.mapIndexed { i, id -> "${i+1}=${id.removePrefix("video_")}" }.joinToString(" "))
+            }
+            append("Последние пары сервер/способ · старт повтор ноль короткий ≥128К отмена")
+            for ((key, row) in videoRows) {
+                appendLine()
+                append("${key.first}/${key.second}  ${row.starts} ${row.retries} ${row.zero} ${row.partial} ${row.bulk} ${row.cancelled}")
+            }
+        }
     }
 
     private var nextId = 1L
@@ -107,7 +147,7 @@ object AppLogger {
             val entry = LogEntry(nextId++, ts, tag, level, message)
             if (tag == "CIADPI") {
                 if (message.startsWith("video: ")) {
-                    _videoStats.value = _videoStats.value.withEvent(message)
+                    recordVideo(message)
                 } else if (message.startsWith("host: r") && message.contains("---sn-") &&
                     message.contains(".googlevideo.com (")) {
                     val host = message.substringAfter("host: ").substringBefore(' ')
@@ -123,7 +163,7 @@ object AppLogger {
 
     fun clear() {
         synchronized(lock) {
-            resetVideo()
+            clearVideoCounters()
             buffer.clear()
             _logs.value = emptyList()
         }

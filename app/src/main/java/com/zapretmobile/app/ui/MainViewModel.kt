@@ -317,6 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AppLogger.clear()
     }
 
+    fun exportVideoText(): String = AppLogger.exportVideoText()
     fun exportLogsText(): String = AppLogger.exportAllText()
 
     override fun onCleared() {
