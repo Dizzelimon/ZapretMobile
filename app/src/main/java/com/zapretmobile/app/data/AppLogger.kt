@@ -30,10 +30,35 @@ data class LogEntry(
     }
 }
 
+/** Native events count upstream TCP attempts, never decoded media or playback. */
+data class VideoStats(
+    val zero: Int = 0, val partial: Int = 0, val bulk: Int = 0,
+    val retries: Int = 0, val rotations: Int = 0
+) {
+    fun withEvent(line: String): VideoStats = when (line.substringAfter("video: ").substringBefore(' ')) {
+        "zero" -> copy(zero = zero + 1)
+        "partial" -> copy(partial = partial + 1)
+        "bulk" -> copy(bulk = bulk + 1)
+        "retry" -> copy(retries = retries + 1)
+        "rotate" -> copy(rotations = rotations + 1)
+        else -> this
+    }
+}
+
 object AppLogger {
     private const val MAX_ENTRIES = 800
     private val lock = Any()
     private val buffer = ArrayDeque<LogEntry>(MAX_ENTRIES)
+    // Keep distinct media endpoints available even after a burst of DNS logging.
+    private val endpoints = linkedMapOf<String, LogEntry>()
+    private val _videoStats = MutableStateFlow(VideoStats())
+    val videoStats = _videoStats.asStateFlow()
+    fun videoHosts() = synchronized(lock) { endpoints.values.toList() }
+    fun resetVideo() = synchronized(lock) {
+        endpoints.clear()
+        _videoStats.value = VideoStats()
+    }
+
     private var nextId = 1L
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
@@ -79,13 +104,26 @@ object AppLogger {
             if (buffer.size >= MAX_ENTRIES) {
                 buffer.removeFirst()
             }
-            buffer.addLast(LogEntry(nextId++, ts, tag, level, message))
+            val entry = LogEntry(nextId++, ts, tag, level, message)
+            if (tag == "CIADPI") {
+                if (message.startsWith("video: ")) {
+                    _videoStats.value = _videoStats.value.withEvent(message)
+                } else if (message.startsWith("host: r") && message.contains("---sn-") &&
+                    message.contains(".googlevideo.com (")) {
+                    val host = message.substringAfter("host: ").substringBefore(' ')
+                    endpoints.remove(host)
+                    endpoints[host] = entry
+                    if (endpoints.size > 8) endpoints.remove(endpoints.keys.first())
+                }
+            }
+            buffer.addLast(entry)
             _logs.value = buffer.toList()
         }
     }
 
     fun clear() {
         synchronized(lock) {
+            resetVideo()
             buffer.clear()
             _logs.value = emptyList()
         }

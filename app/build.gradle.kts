@@ -64,8 +64,8 @@ android {
     buildTypes {
         release {
             if (videoPreview) {
-                applicationIdSuffix = ".video"
-                versionNameSuffix = "-video.1"
+                applicationIdSuffix = ".test2.video"
+                versionNameSuffix = "-video.2"
             }
             isMinifyEnabled = true
             isShrinkResources = true

@@ -42,6 +42,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.res.stringResource
+import com.zapretmobile.app.R
+import com.zapretmobile.app.data.AppLogger
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,7 +113,7 @@ fun HomeScreen(
         ) {
             Column {
                 Text(
-                    text = "ZapretMobile",
+                    text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineSmall,
                     color = ZapretColors.TextPrimary
                 )
@@ -299,6 +303,17 @@ fun HomeScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = ZapretColors.TextPrimary
                 )
+                if (settings.videoProfile != null) {
+                    val video by AppLogger.videoStats.collectAsState()
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Серверы видео • ≥128 КиБ — ${video.bulk}\n" +
+                            "Без ответа — ${video.zero} • До 128 КиБ — ${video.partial}\n" +
+                            "Повторы — ${video.retries} • Смена способа — ${video.rotations}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (video.bulk > 0) ZapretColors.Connected else ZapretColors.TextSecondary
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (isConnected) vpnState.activeStrategyArgs else settings.activeStrategyArgs,

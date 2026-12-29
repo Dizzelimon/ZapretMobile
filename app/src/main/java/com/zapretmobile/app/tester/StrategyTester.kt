@@ -94,7 +94,7 @@ class StrategyTester(
             _state.value = StrategyTestState(statusMessage = "Нужна полная HTTPS-ссылка на /videoplayback с узла *.googlevideo.com")
             return
         }
-        val servers = if (recentServers) VideoServerProbe.recent(AppLogger.logs.value) else emptyList()
+        val servers = if (recentServers) VideoServerProbe.recent(AppLogger.videoHosts()) else emptyList()
         if (recentServers && servers.isEmpty()) {
             _state.value = StrategyTestState(statusMessage =
                 "Узлы видео пока не найдены. Включите VPN, откройте ролик в YouTube на 10 секунд и вернитесь сюда.")
@@ -183,7 +183,7 @@ class StrategyTester(
                 val best = _state.value.results.firstOrNull()
                 val summary = if (recentServers) {
                     if (best != null && best.successCount > 0) {
-                        "TLS установлен на ${best.successCount} из ${best.totalCount} узлов. Примените профиль и проверьте ролик в YouTube."
+                        "TLS установлен на ${best.successCount} из ${best.totalCount} узлов. Можно выбрать первый способ и проверить ролик в YouTube."
                     } else {
                         "Соединение с видеосерверами не установлено. Настройки сохранены без изменений."
                     }

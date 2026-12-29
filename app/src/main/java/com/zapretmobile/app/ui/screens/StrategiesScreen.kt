@@ -167,7 +167,7 @@ fun StrategiesScreen(
                         color = ZapretColors.TextPrimary
                     )
                     Text(
-                        text = "После попытки воспроизведения можно проверить TLS на двух последних видеосерверах. Ролик при этом не скачивается. Выбранный профиль действует только на googlevideo.com.",
+                        text = "Авто пробует до трёх способов для googlevideo.com. Проверка TLS на двух последних серверах помогает выбрать первый способ. Воспроизведение проверьте в YouTube.",
                         style = MaterialTheme.typography.bodySmall,
                         color = ZapretColors.TextSecondary
                     )
@@ -419,7 +419,7 @@ private fun TestResultRow(
                 )
                 if (result.videoOnly || result.totalCount == 1) result.domainResults.forEach { probe ->
                     Text(
-                        text = if (result.videoOnly) "${probe.domain.substringBefore("---")} • ${probe.detail}" else probe.detail,
+                        text = if (result.videoOnly) "${probe.domain.removeSuffix(".googlevideo.com")} • ${probe.detail}" else probe.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (probe.success) ZapretColors.TextSecondary else ZapretColors.Warning
                     )
@@ -446,7 +446,7 @@ private fun TestResultRow(
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f))
             ) {
-                Text("Применить", color = badgeColor, style = MaterialTheme.typography.labelMedium)
+                Text(if (result.videoOnly) "Начать с него" else "Применить", color = badgeColor, style = MaterialTheme.typography.labelMedium)
             }
         }
     }

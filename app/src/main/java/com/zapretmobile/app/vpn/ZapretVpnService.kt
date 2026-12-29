@@ -185,6 +185,7 @@ class ZapretVpnService : VpnService() {
                     syncManager = syncManager,
                     debugLevel = 1
                 )
+                AppLogger.resetVideo()
                 AppLogger.i(TAG, "Запуск ciadpi: ${args.joinToString(" ")}")
 
                 byeDpiExitCode = 0
@@ -307,7 +308,7 @@ class ZapretVpnService : VpnService() {
 
     private fun buildTunInterface(settings: UserSettings): ParcelFileDescriptor? {
         val builder = Builder()
-            .setSession("ZapretMobile")
+            .setSession(getString(com.zapretmobile.app.R.string.app_name))
             .setMtu(TUN_MTU)
             .addAddress("198.18.0.1", 32)
             .addRoute("0.0.0.0", 0)

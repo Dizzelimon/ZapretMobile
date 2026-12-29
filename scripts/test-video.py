@@ -77,11 +77,15 @@ for name,v in re.findall(r'val (\w+) = "([^"]+)"',fixture):
     macros[name]=v
 def flags(s):
     for k,v in macros.items():s=s.replace('$'+k,v)
-    return s.replace("-V443","-V"+str(dst)).replace('-G3000','-G350').split()
+    return s.replace("-V443","-V"+str(dst)).split()
 with socket.create_server((ip,0)) as srv:
     srv.settimeout(2)
     dst=srv.getsockname()[1]
-    core=re.search(r'"(\$scope -G3000.+)"',fixture)[1]
+    trials = [('video_plain', '$scope')] + re.findall(r'VideoProfile\("([^"]+)", "[^"]+", "([^"]+)"',fixture)
+    methods = dict(trials)
+    order = re.findall(r'"(video_\w+)"', re.search(r'defaultOrder = listOf\(([^)]*)',fixture)[1])
+    assert len(set(order)) == 3 and order[0] == "video_disorder"
+    core = ' -At '.join(methods[m].replace('$scope', '$scope -k -G350') for m in order)
     for x in ('0','251','-1','soup'):
         assert subprocess.run([exe,'-J'+x],stderr=subprocess.DEVNULL,stdout=subprocess.DEVNULL,timeout=2).returncode!=0
     for level in ('0','1'):
@@ -119,7 +123,6 @@ with socket.create_server((ip,0)) as srv:
             assert 'split cancel' not in transcript[0],transcript[0]
             print(*(s for s in transcript[0].splitlines() if 'timeo' in s or 'host:' in s or 'split wait' in s),sep='\n')
         print('PASS 3 attempts with complete ClientHello, cancellation on reply, feed and lookalikes unaffected, debug='+level)
-    trials = [('video_plain', '$scope')] + re.findall('VideoProfile\\("([^"]+)", "[^"]+", "([^"]+)"',fixture)
     assert len(trials) == 6
     for name,args in trials:
         with proxy(*flags(args)) as port:
@@ -130,6 +133,81 @@ with socket.create_server((ip,0)) as srv:
                 assert exactly(client,2)==b'OK'
         assert 'split cancel' not in transcript[0] and 'tlsrec error' not in transcript[0]
         print('PASS',name)
+
+    # Reproduce repeated small server replies, then an independent, large
+    # transfer on a fresh socket. Keep the same loopback IP for different SNIs.
+    with proxy(*flags(core)) as port:
+        def transfer(name, size):
+            record=hello(name)
+            with closing(request(port,dst)[0]) as client, accepted(srv) as server:
+                client.sendall(record)
+                data=b''
+                while len(data)<len(record)-5:
+                    data+=read_record(server)
+                assert data == record[5:]
+                server.sendall(b'x'*size)
+                assert exactly(client,size)==b'x'*size
+            time.sleep(.04)
+        first=b'rr2---sn-fixture.googlevideo.com'
+        other=b'rr2---sn-other.googlevideo.com'
+        transfer(first,203)
+        transfer(first,5137)
+        transfer(other,203)
+        transfer(first,131072)
+        transfer(first,132000)
+    assert 'video: retry' not in transcript[0]
+    assert transcript[0].count('video: rotate')==1
+    assert re.findall(r'video: (?:partial|bulk) .*method=(\d+)',transcript[0])==['1','1','1','2','2'],transcript[0]
+    assert transcript[0].count('video: bulk')==2
+    print('PASS short replies change only the next socket, separate SNI, keep large transfer method')
+
+    with proxy(*flags(core)) as port:
+        with closing(request(port,dst)[0]) as client, accepted(srv) as server:
+            client.sendall(host)
+            receive(server)
+            client.sendall(b'extra')
+            assert exactly(server,5)==b'extra'
+            time.sleep(.48)
+            server.sendall(b'OK')
+            assert exactly(client,2)==b'OK'
+        with closing(request(port,dst)[0]) as client, accepted(srv) as server:
+            client.sendall(host + b'extra')
+            receive(server)
+            assert exactly(server,5)==b'extra'
+            time.sleep(.48)
+            server.sendall(b'OK')
+            assert exactly(client,2)==b'OK'
+    assert 'video: retry' not in transcript[0]
+    print('PASS extra client bytes are never replayed')
+
+    for reset in (False, True):
+        with proxy(*flags(core)) as port:
+            with closing(request(port,dst)[0]) as client:
+                client.sendall(host)
+                with accepted(srv) as a:
+                    receive(a)
+                    if reset:
+                        a.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack("ii",1,0))
+                with accepted(srv) as b:
+                    receive(b)
+                    b.sendall(b'ok')
+                    assert exactly(client,2)==b'ok'
+        assert transcript[0].count('video: retry')==1
+        print('PASS zero-byte upstream disconnect, reset=',reset)
+
+    with proxy(*flags(core),'-An','-Kt','-s1') as port:
+        with closing(request(port,dst)[0]) as client, accepted(srv) as a:
+            client.sendall(host)
+            receive(a)
+            with accepted(srv) as b:
+                receive(b)
+                with accepted(srv) as c:
+                    receive(c)
+                    try: assert client.recv(1)==b''
+                    except ConnectionResetError: pass
+    assert transcript[0].count('video: retry')==2 and transcript[0].count('video: zero')==3
+    assert transcript[0].count('new conn:')==3
+    print('PASS silence bounded to three attempts, no spillover into site profile')
 
 # Real TLS on loopback with an ephemeral certificate and per-process trust.
 import ssl, threading

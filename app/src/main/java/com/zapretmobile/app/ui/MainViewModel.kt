@@ -13,6 +13,7 @@ import com.zapretmobile.app.data.FilterMode
 import com.zapretmobile.app.data.LogEntry
 import com.zapretmobile.app.data.SplitTunnelMode
 import com.zapretmobile.app.data.UserSettings
+import com.zapretmobile.app.data.VideoProfiles
 import com.zapretmobile.app.sync.FlowsealListInfo
 import com.zapretmobile.app.sync.FlowsealSyncWorker
 import com.zapretmobile.app.sync.SyncResult
@@ -122,14 +123,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (result.successCount == 0) return@launch
             if (result.videoOnly) {
-                settingsRepo.setVideoProfile(result.presetId)
+                settingsRepo.setVideoProfile(VideoProfiles.prefer(result.presetId).id)
             } else if (result.isCustom) {
                 settingsRepo.setCustomArgs(true, result.args)
             } else {
                 settingsRepo.setSelectedStrategy(result.presetId)
             }
             restartVpnIfActive()
-            _snackbarEvents.tryEmit("Применена стратегия: ${result.name}")
+            _snackbarEvents.tryEmit(
+                if (result.videoOnly) "Сначала «${result.name}», затем запасные способы"
+                else "Применена стратегия: ${result.name}"
+            )
         }
     }
 
