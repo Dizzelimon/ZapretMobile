@@ -49,6 +49,7 @@ enum class SplitTunnelMode(val title: String) {
 data class UserSettings(
     val selectedStrategyId: String = StrategyPresets.DEFAULT_ID,
     val useCustomArgs: Boolean = false,
+    val videoProfileId: String = "",
     val customArgs: String = StrategyPresets.findById(StrategyPresets.DEFAULT_ID).args,
     val blockQuic: Boolean = true,
     val filterMode: FilterMode = FilterMode.ALL_EXCEPT_EXCLUDES,
@@ -76,6 +77,8 @@ data class UserSettings(
             StrategyPresets.findById(selectedStrategyId).args
         }
 
+    val videoProfile: VideoProfile? get() = VideoProfiles.find(videoProfileId)
+
     val activeStrategyTitle: String
         get() = if (useCustomArgs && customArgs.isNotBlank()) {
             "Ручные флаги"
@@ -89,7 +92,9 @@ data class UserSettings(
 
 class AppSettingsRepository(private val context: Context) {
 
+    private val preview = context.packageName.endsWith(".video")
     private object Keys {
+        val VIDEO_PROFILE = stringPreferencesKey("video_profile")
         val SELECTED_STRATEGY_ID = stringPreferencesKey("selected_strategy_id")
         val USE_CUSTOM_ARGS = booleanPreferencesKey("use_custom_args")
         val CUSTOM_ARGS = stringPreferencesKey("custom_args")
@@ -115,7 +120,8 @@ class AppSettingsRepository(private val context: Context) {
 
     val settingsFlow: Flow<UserSettings> = context.zapretDataStore.data.map { p ->
         UserSettings(
-            selectedStrategyId = p[Keys.SELECTED_STRATEGY_ID] ?: StrategyPresets.DEFAULT_ID,
+            selectedStrategyId = p[Keys.SELECTED_STRATEGY_ID] ?: if (preview) "multi_split_sni" else StrategyPresets.DEFAULT_ID,
+            videoProfileId = p[Keys.VIDEO_PROFILE] ?: if (preview) VideoProfiles.retry.id else "",
             useCustomArgs = p[Keys.USE_CUSTOM_ARGS] ?: false,
             customArgs = p[Keys.CUSTOM_ARGS] ?: StrategyPresets.findById(StrategyPresets.DEFAULT_ID).args,
             blockQuic = p[Keys.BLOCK_QUIC] ?: true,
@@ -124,8 +130,10 @@ class AppSettingsRepository(private val context: Context) {
             customIncludeDomains = p[Keys.CUSTOM_INCLUDE_DOMAINS] ?: "",
             customExcludeDomains = p[Keys.CUSTOM_EXCLUDE_DOMAINS] ?: "",
             customTestDomains = p[Keys.CUSTOM_TEST_DOMAINS] ?: "",
-            splitTunnelMode = SplitTunnelMode.fromName(p[Keys.SPLIT_TUNNEL_MODE]),
-            selectedAppPackages = p[Keys.SELECTED_APP_PACKAGES] ?: emptySet(),
+            splitTunnelMode = if (preview && p[Keys.SPLIT_TUNNEL_MODE] == null) SplitTunnelMode.ALLOW_SELECTED
+                else SplitTunnelMode.fromName(p[Keys.SPLIT_TUNNEL_MODE]),
+            selectedAppPackages = p[Keys.SELECTED_APP_PACKAGES]
+                ?: if (preview) setOf("com.google.android.youtube") else emptySet(),
             dnsServer = p[Keys.DNS_SERVER] ?: "1.1.1.1",
             enableIpv6 = p[Keys.ENABLE_IPV6] ?: false,
             autoSyncEnabled = p[Keys.AUTO_SYNC_ENABLED] ?: true,
@@ -153,6 +161,11 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.USE_CUSTOM_ARGS] = enabled
             it[Keys.CUSTOM_ARGS] = args
         }
+    }
+
+    suspend fun setVideoProfile(id: String) {
+        require(id.isEmpty() || VideoProfiles.find(id) != null)
+        context.zapretDataStore.edit { it[Keys.VIDEO_PROFILE] = id }
     }
 
     suspend fun setBlockQuic(enabled: Boolean) {

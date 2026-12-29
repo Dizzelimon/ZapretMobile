@@ -85,6 +85,12 @@ object ByeDpiArgsBuilder {
             }
         }
 
+        // An independent group goes AFTER exclusions, BEFORE general profiles.
+        // Never merge this -H with a Flowseal file, which would widen it to every site.
+        settings.videoProfile?.let { profile ->
+            if (videoAllowed(settings, syncManager)) groups += tokenize(profile.args)
+        }
+
         if (settings.filterMode == FilterMode.FLOWSEAL_LISTS_ONLY) {
             syncManager.compiledIncludeHostsFile.takeIf(::isNonEmptyFile)?.let {
                 groups += scopedStrategy(strategyTokens, "-H", it)
@@ -124,6 +130,15 @@ object ByeDpiArgsBuilder {
                 }
             }
         }
+    }
+
+    internal fun videoAllowed(settings: UserSettings, syncManager: FlowsealSyncManager): Boolean {
+        if (settings.filterMode == FilterMode.ALL_NO_LISTS) return true
+        fun listsVideo(file: File) = isNonEmptyFile(file) && file.useLines { lines ->
+            lines.any { it.trim().equals("googlevideo.com", ignoreCase = true) }
+        }
+        return !listsVideo(syncManager.compiledExcludeHostsFile) &&
+            (settings.filterMode != FilterMode.FLOWSEAL_LISTS_ONLY || listsVideo(syncManager.compiledIncludeHostsFile))
     }
 
     private fun isNonEmptyFile(file: File): Boolean =

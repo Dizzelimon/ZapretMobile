@@ -6,6 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val videoPreview = providers.gradleProperty("videoPreview").orNull == "true"
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
@@ -62,6 +63,10 @@ android {
 
     buildTypes {
         release {
+            if (videoPreview) {
+                applicationIdSuffix = ".video"
+                versionNameSuffix = "-video.1"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -69,13 +74,17 @@ android {
                 "proguard-rules.pro"
             )
             val relCfg = signingConfigs.getByName("release")
-            signingConfig = if (relCfg.storeFile != null) relCfg else signingConfigs.getByName("debug")
+            signingConfig = if (!videoPreview && relCfg.storeFile != null) relCfg else signingConfigs.getByName("debug")
         }
         debug {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+    }
+
+    if (videoPreview) {
+        sourceSets.getByName("release").res.srcDir("src/videoPreview/res")
     }
 
     compileOptions {

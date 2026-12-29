@@ -3,6 +3,7 @@ package com.zapretmobile.app.ui
 import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -45,7 +46,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZapretApp
     private val settingsRepo = app.settingsRepo
     private val syncManager = app.syncManager
-    private val strategyTester = StrategyTester(syncManager)
+    private val networks = app.getSystemService(ConnectivityManager::class.java)
+    private val strategyTester = StrategyTester(syncManager) { networks?.activeNetwork?.networkHandle }
 
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserSettings())
@@ -118,7 +120,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyTestedStrategy(result: StrategyTestResult) {
         viewModelScope.launch {
-            if (result.isCustom) {
+            if (result.successCount == 0) return@launch
+            if (result.videoOnly) {
+                settingsRepo.setVideoProfile(result.presetId)
+            } else if (result.isCustom) {
                 settingsRepo.setCustomArgs(true, result.args)
             } else {
                 settingsRepo.setSelectedStrategy(result.presetId)
@@ -249,6 +254,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             syncManager.ensureBundledListsExtracted()
             strategyTester.startTest(domains, settingsRepo.getSnapshot(), playbackUrl)
+        }
+    }
+
+    fun testVideoServers() {
+        viewModelScope.launch {
+            syncManager.ensureBundledListsExtracted()
+            strategyTester.startTest(emptyList(), settingsRepo.getSnapshot(), recentServers = true)
+        }
+    }
+
+    fun setVideoProfile(id: String) {
+        viewModelScope.launch {
+            settingsRepo.setVideoProfile(id)
+            restartVpnIfActive()
         }
     }
 

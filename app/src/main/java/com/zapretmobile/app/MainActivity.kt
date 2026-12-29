@@ -220,6 +220,8 @@ private fun ZapretMainApp(
                     onApplyCustomArgs = { enabled, args -> viewModel.applyCustomArgs(enabled, args) },
                     onBlockQuicChanged = { viewModel.setBlockQuic(it) },
                     onStartAutoTest = viewModel::startStrategyAutoTest,
+                    onTestVideoServers = viewModel::testVideoServers,
+                    onVideoProfile = viewModel::setVideoProfile,
                     onStopAutoTest = { viewModel.stopStrategyAutoTest() },
                     onApplyTestResult = { viewModel.applyTestedStrategy(it) }
                 )

@@ -2,6 +2,7 @@ package com.zapretmobile.app.tester
 
 import com.zapretmobile.app.data.AppLogger
 import com.zapretmobile.app.data.UserSettings
+import com.zapretmobile.app.data.VideoProfiles
 import com.zapretmobile.app.sync.FlowsealSyncManager
 import com.zapretmobile.app.data.StrategyPresets
 import com.zapretmobile.app.nativebridge.ByeDpiTesterNative
@@ -42,7 +43,8 @@ data class StrategyTestResult(
     val successCount: Int,
     val totalCount: Int,
     val avgLatencyMs: Long,
-    val domainResults: List<DomainProbeResult>
+    val domainResults: List<DomainProbeResult>,
+    val videoOnly: Boolean = false
 ) {
     val successPercent: Int
         get() = if (totalCount == 0) 0 else ((successCount * 100.0) / totalCount).toInt()
@@ -64,7 +66,10 @@ data class StrategyTestState(
  * for each preset without disturbing the active VPN service, and performs real TLS+HTTP
  * handshakes through SOCKS5 against Flowseal / user test domains.
  */
-class StrategyTester(private val syncManager: FlowsealSyncManager) {
+class StrategyTester(
+    private val syncManager: FlowsealSyncManager,
+    private val networkId: () -> Long?
+) {
     companion object {
         private const val TAG = "TESTER"
         private const val LOCAL_HOST = "127.0.0.1"
@@ -79,7 +84,8 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
     fun startTest(
         domains: List<String>,
         settings: UserSettings,
-        playbackUrl: String = ""
+        playbackUrl: String = "",
+        recentServers: Boolean = false
     ) {
         if (_state.value.isRunning || activeJob?.isCompleted == false) return
 
@@ -88,20 +94,41 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
             _state.value = StrategyTestState(statusMessage = "Нужна полная HTTPS-ссылка на /videoplayback с узла *.googlevideo.com")
             return
         }
-        val customArgs = settings.customArgs.takeIf { settings.useCustomArgs }
-        val cleanDomains = if (media != null) listOf(media.host) else
-            domains.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        val servers = if (recentServers) VideoServerProbe.recent(AppLogger.logs.value) else emptyList()
+        if (recentServers && servers.isEmpty()) {
+            _state.value = StrategyTestState(statusMessage =
+                "Узлы видео пока не найдены. Включите VPN, откройте ролик в YouTube на 10 секунд и вернитесь сюда.")
+            return
+        }
+        val cleanDomains = when {
+            recentServers -> servers.map { it.host }
+            media != null -> listOf(media.host)
+            else -> domains.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+        }
         if (cleanDomains.isEmpty()) {
             _state.value = StrategyTestState(statusMessage = "Укажите хотя бы один тестовый домен")
             return
         }
-
-        val presetList = StrategyPresets.all.toMutableList()
-        val hasExtraCustom = !customArgs.isNullOrBlank() &&
-            presetList.none { it.args.trim() == customArgs.trim() }
-
-        val total = presetList.size + (if (hasExtraCustom) 1 else 0)
-        AppLogger.i(TAG, "Старт автоподбора: $total стратегий, ${cleanDomains.size} доменов (${cleanDomains.joinToString(", ")})")
+        val videoOnly = recentServers || (media != null && settings.videoProfile != null)
+        if (videoOnly && !ByeDpiArgsBuilder.videoAllowed(settings, syncManager)) {
+            _state.value = StrategyTestState(statusMessage =
+                "В списках нет googlevideo.com. Проверьте включённые домены и исключения.")
+            return
+        }
+        val initialNetwork = networkId()
+        val items = buildList<Candidate> {
+            if (videoOnly) {
+                VideoProfiles.trials.forEach { add(Candidate(it.id, it.title, it.args, false)) }
+            } else {
+                StrategyPresets.all.forEach { add(Candidate(it.id, it.name, it.args, false)) }
+                val custom = settings.customArgs.trim()
+                if (settings.useCustomArgs && custom.isNotEmpty() && none { it.args == custom }) {
+                    add(Candidate("custom_user", "Ваши ручные флаги", custom, true))
+                }
+            }
+        }
+        val total = items.size
+        AppLogger.i(TAG, "Старт автоподбора • $total стратегий • ${cleanDomains.joinToString(", ")}")
 
         _state.value = StrategyTestState(
             isRunning = true,
@@ -116,13 +143,6 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
         activeJob = scope.launch {
             val collected = mutableListOf<StrategyTestResult>()
             try {
-                val items = buildList {
-                    presetList.forEach { add(Candidate(it.id, it.name, it.args, false)) }
-                    if (hasExtraCustom) {
-                        add(Candidate("custom_user", "Ваши ручные флаги", customArgs.trim(), true))
-                    }
-                }
-
                 for ((index, candidate) in items.withIndex()) {
                     if (!isActive) break
                     _state.value = _state.value.copy(
@@ -131,10 +151,19 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
                         statusMessage = "Проверка ${index + 1} из $total: ${candidate.name}"
                     )
 
-                    val res = evaluateCandidate(candidate, cleanDomains, settings, media)
+                    val trial = if (videoOnly) settings.copy(videoProfileId = candidate.id)
+                        else settings.copy(useCustomArgs = true, customArgs = candidate.args)
+                    val res = evaluateCandidate(candidate, cleanDomains, trial, media, servers)
+                        .copy(videoOnly = videoOnly)
+                    if (videoOnly && networkId() != initialNetwork) {
+                        _state.value = StrategyTestState(statusMessage =
+                            "Сеть изменилась. Откройте ролик и повторите тест в одной сети.")
+                        return@launch
+                    }
                     collected.add(res)
-                    if (media != null) {
-                        AppLogger.i(TAG, "${candidate.name} • ${res.domainResults.single().detail}")
+                    if (media != null || recentServers) {
+                        val details = res.domainResults.joinToString(" • ") { "${it.domain.substringBefore("---")} ${it.detail}" }
+                        AppLogger.i(TAG, "${candidate.name} • $details")
                     }
 
                     val sorted = collected.sortedWith(
@@ -152,7 +181,13 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
                 }
 
                 val best = _state.value.results.firstOrNull()
-                val summary = if (media != null) {
+                val summary = if (recentServers) {
+                    if (best != null && best.successCount > 0) {
+                        "TLS установлен на ${best.successCount} из ${best.totalCount} узлов. Примените профиль и проверьте ролик в YouTube."
+                    } else {
+                        "Соединение с видеосерверами не установлено. Настройки сохранены без изменений."
+                    }
+                } else if (media != null) {
                     if (best != null && best.successCount > 0) {
                         "128 КиБ получены • ${best.name} • ${best.avgLatencyMs} мс"
                     } else {
@@ -205,13 +240,14 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
         candidate: Candidate,
         domains: List<String>,
         settings: UserSettings,
-        media: HttpUrl?
+        media: HttpUrl?,
+        servers: List<VideoServer>
     ): StrategyTestResult {
         val port = allocateFreePort()
         val args = ByeDpiArgsBuilder.buildVpnArgs(
             listenHost = LOCAL_HOST,
             listenPort = port,
-            settings = settings.copy(useCustomArgs = true, customArgs = candidate.args),
+            settings = settings,
             syncManager = syncManager,
             debugLevel = 0
         )
@@ -241,10 +277,11 @@ class StrategyTester(private val syncManager: FlowsealSyncManager) {
             // Probe domains concurrently (up to 4 parallel TLS connections)
             val semaphore = Semaphore(4)
             val probes = coroutineScope {
-                domains.map { domain ->
+                domains.mapIndexed { index, domain ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            SocksProbe.run(port, domain, media)
+                            if (servers.isNotEmpty()) VideoServerProbe.run(port, servers[index])
+                            else SocksProbe.run(port, domain, media)
                         }
                     }
                 }.awaitAll()

@@ -1,5 +1,5 @@
 diff --git a/conev.c b/conev.c
-index 1fdd46d..37048fd 100644
+index 1fdd46d..c44db0b 100644
 --- a/conev.c
 +++ b/conev.c
 @@ -96,6 +96,10 @@ void del_event(struct poolhd *pool, struct eval *val)
@@ -13,19 +13,36 @@ index 1fdd46d..37048fd 100644
      if (val->sq_buff) {
          buff_push(pool, val->sq_buff);
          val->sq_buff = 0;
+@@ -371,6 +375,7 @@ void buff_push(struct poolhd *pool, struct buffer *buff)
+         free(buff);
+         return;
+     }
++    buff->prepared = false;
+     buff->lock = 0;
+     buff->offset = 0;
+     buff->next = pool->root_buff;
 diff --git a/conev.h b/conev.h
-index 4c5a4c8..02b5ed1 100644
+index 4c5a4c8..8f43035 100644
 --- a/conev.h
 +++ b/conev.h
-@@ -56,6 +56,7 @@ typedef int (*evcb_t)(struct poolhd *, struct eval *, int);
+@@ -56,8 +56,16 @@ typedef int (*evcb_t)(struct poolhd *, struct eval *, int);
  
  #define TV_DELAY 1
  #define TV_TIMEOUT 2
 +#define TV_HELLO 3
++
++struct proto_info {
++    char init, type;
++    int host_len, host_pos;
++};
  
  struct buffer {
++    struct proto_info original;
++    bool prepared;
      size_t size;
-@@ -80,6 +81,7 @@ struct eval {
+     unsigned int offset;
+     ssize_t lock;
+@@ -80,6 +88,7 @@ struct eval {
      
      struct eval *pair;
      struct buffer *buff, *sq_buff;
@@ -34,10 +51,77 @@ index 4c5a4c8..02b5ed1 100644
      union sockaddr_u addr;
      char *host;
 diff --git a/desync.c b/desync.c
-index 5f34857..001c03b 100644
+index 5f34857..5992474 100644
 --- a/desync.c
 +++ b/desync.c
-@@ -665,13 +665,15 @@ ssize_t desync(struct poolhd *pool,
+@@ -532,19 +532,28 @@ ssize_t desync(struct poolhd *pool,
+     ssize_t skip = val->pair->round_sent;
+     unsigned int part_skip = val->pair->part_sent;
+     
+-    if (!skip && LOG_ENABLED) {
++    /* SNI offsets refer to the unmodified ClientHello. An inserted
++     * record header may make a second parse fail on a delayed write. */
++    if (buff->prepared) {
++        info = buff->original;
++    } else if (!skip && (LOG_ENABLED || dp.tlsrec_n || dp.parts_n)) {
+         init_proto_info(buffer, *np, &info);
++    }
++    if (!buff->prepared && !skip && LOG_ENABLED) {
+         
+         if (info.host_pos) {
+-            LOG(LOG_S, "host: %.*s (%d)\n",
+-                info.host_len, buffer + info.host_pos, info.host_pos);
++            LOG(LOG_S, "host: %.*s (%d) fd=%d addr=%s port=%u\n",
++                info.host_len, buffer + info.host_pos, info.host_pos,
++                sfd, straddr(val->addr).s, (unsigned)ntohs(val->addr.in.sin_port));
+         } else {
+             INIT_HEX_STR(buffer, (*np > 16 ? 16 : *np));
+             LOG(LOG_S, "bytes: %s (%zd)\n", HEX_STR, *np);
+         }
+     }
+-    if (!skip) {
+-        tamp(buffer, bfsize, np, &dp, &info);
++    if (!buff->prepared) {
++        if (!skip) tamp(buffer, bfsize, np, &dp, &info);
++        buff->original = info;
++        buff->prepared = true;
+     }
+     ssize_t n = *np;
+     
+@@ -632,9 +641,8 @@ ssize_t desync(struct poolhd *pool,
+         }
+         LOG(LOG_S, "split: pos=%ld-%ld (%zd), m: %s\n", lp, pos, s, demode_str[part.m]);
+         }
+-        val->pair->part_sent = curr_part;
+-
+         if (s == ERR_WAIT) {
++            val->pair->part_sent = curr_part;
+             set_timer(pool, val, params.await_int, TV_DELAY);
+             *wait = true;
+             return lp - offset;
+@@ -650,11 +658,16 @@ ssize_t desync(struct poolhd *pool,
+             return lp + s - offset;
+         }
+         
+-        if (sock_has_notsent(sfd) 
+-                || (params.wait_send 
+-                    && curr_part > part_skip)) {
+-            LOG(LOG_S, "sock_has_notsent\n");
+-            set_timer(pool, val, params.await_int, TV_DELAY);
++        /* Advance only after a complete write. A short write must
++         * resume from the unsent byte, even within a split. */
++        val->pair->part_sent = curr_part;
++        bool pause = dp.split_delay_ms && part.m == DESYNC_SPLIT
++            && curr_part > part_skip && pos > lp && pos < n;
++        if (pause || sock_has_notsent(sfd)
++                || (params.wait_send && curr_part > part_skip)) {
++            int delay = pause ? (int)dp.split_delay_ms : params.await_int;
++            LOG(LOG_S, "split wait: fd=%d ms=%d\n", sfd, delay);
++            set_timer(pool, val, delay, TV_DELAY);
+             *wait = true;
+             return pos - offset;
+         }
+@@ -665,13 +678,15 @@ ssize_t desync(struct poolhd *pool,
      // send all/rest
      if (lp < n) {
          LOG((lp ? LOG_S : LOG_L), "send: pos=%ld-%zd\n", lp, n);
@@ -54,6 +138,21 @@ index 5f34857..001c03b 100644
      }
      return n - offset;
  }
+diff --git a/desync.h b/desync.h
+index 52728d7..fa38b26 100644
+--- a/desync.h
++++ b/desync.h
+@@ -25,10 +25,6 @@ int pre_desync(int sfd, struct desync_params *dp);
+ 
+ int post_desync(int sfd, struct desync_params *dp);
+ 
+-struct proto_info {
+-    char init, type;
+-    int host_len, host_pos;
+-};
+ 
+ static long gen_offset(long pos, int flag,
+         const char *buffer, size_t n, long lp, struct proto_info *info);
 diff --git a/error.h b/error.h
 index 3f69320..f35f9e1 100644
 --- a/error.h
@@ -94,10 +193,10 @@ index 3f69320..f35f9e1 100644
      #define LOG_S ANDROID_LOG_DEBUG
      #define LOG_L ANDROID_LOG_VERBOSE
 diff --git a/extend.c b/extend.c
-index 310f6b6..200dc6f 100644
+index 310f6b6..59495ab 100644
 --- a/extend.c
 +++ b/extend.c
-@@ -204,6 +204,7 @@ static int reconnect(struct poolhd *pool, struct eval *val)
+@@ -204,10 +204,12 @@ static int reconnect(struct poolhd *pool, struct eval *val)
      if (client->sq_buff) {
          if (!client->buff) {
              client->buff = buff_pop(pool, client->sq_buff->size);
@@ -105,7 +204,21 @@ index 310f6b6..200dc6f 100644
          }
          client->buff->lock = client->sq_buff->lock;
          memcpy(client->buff->data, client->sq_buff->data, client->buff->lock);
-@@ -436,7 +437,7 @@ static int on_response(struct poolhd *pool, struct eval *val,
+         
++        client->buff->prepared = false;
+         client->buff->offset = 0;
+     }
+     client->round_sent = 0;
+@@ -416,7 +418,7 @@ static int on_torst(struct poolhd *pool, struct eval *val)
+ 
+ 
+ int on_timeout(struct poolhd *pool, struct eval *val) {
+-    if (++val->to_count >= params.tls_to_count_lim) {
++    if (val->pair->dp->first_reply_ms || ++val->to_count >= params.tls_to_count_lim) {
+         return on_torst(pool, val);
+     }
+     set_timer(pool, val, params.tls_timeout, TV_TIMEOUT);
+@@ -436,7 +438,7 @@ static int on_response(struct poolhd *pool, struct eval *val,
      struct desync_params *dp = params.dp;
      
      char *req = val->pair->sq_buff->data;
@@ -114,7 +227,7 @@ index 310f6b6..200dc6f 100644
      
      val->pair->dp_mask |= val->pair->dp->bit;
      
-@@ -492,7 +493,7 @@ static int try_set_tls_timer(struct poolhd *pool,
+@@ -492,7 +494,7 @@ static int try_set_tls_timer(struct poolhd *pool,
          }
          ssize_t end = val->tls_rec_size - val->tls_rec_pos;
          if (end <= 0)  {
@@ -123,7 +236,7 @@ index 310f6b6..200dc6f 100644
              return -1;
          }
          if (pos + end > n) end = n - pos;
-@@ -582,6 +583,15 @@ int connect_hook(struct poolhd *pool, struct eval *val,
+@@ -582,6 +584,15 @@ int connect_hook(struct poolhd *pool, struct eval *val,
  {
      if (!val->dp) {
          struct elem_i *e = cache_get(dst);
@@ -139,28 +252,40 @@ index 310f6b6..200dc6f 100644
          if (e) {
              val->dp_mask = e->dp_mask;
              val->detect = e->detect;
-@@ -690,7 +700,7 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -690,7 +701,7 @@ ssize_t tcp_send_hook(struct poolhd *pool,
      if (!skip) {
          struct eval *client = remote->pair;
      
 -        if (client->recv_count == *n 
-+        if (!off && client->recv_count == *n
++        if (!off && !buff->prepared && client->recv_count == *n
                  && setup_conn(client, buff->data, *n) < 0) {
              return -1;
          }
-@@ -709,8 +719,9 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -709,8 +720,21 @@ ssize_t tcp_send_hook(struct poolhd *pool,
              return 0;
          }
      }
 -    else if (params.tls_timeout 
 -            && remote->pair->mark && !remote->recv_count) {
++    else if (remote->pair->dp->first_reply_ms) {
++        /* Only replay one complete initial handshake record while no
++         * remote byte has arrived. Do not retry application payloads. */
++        const struct buffer *q = remote->pair->sq_buff;
++        if (!*wait && sn == *n - (ssize_t)off && !remote->recv_count
++                && remote->pair->mark && remote->pair->round_count == 1
++                && q && q->lock >= 9 && q->data[5] == 1
++                && q->lock == 5 + ((unsigned char)q->data[3] << 8)
++                                + (unsigned char)q->data[4]) {
++            set_timer(pool, remote, remote->pair->dp->first_reply_ms, TV_TIMEOUT);
++        }
++    }
 +    else if (params.tls_timeout && !*wait && sn >= 0
 +            && remote->pair->mark && !remote->recv_count
 +            && (remote->pair->dp->parts_n || remote->pair->dp->tlsrec_n)) {
          set_timer(pool, remote, params.tls_timeout, TV_TIMEOUT);
      }
      if (sn < 0) {
-@@ -724,8 +735,13 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+@@ -724,8 +748,13 @@ ssize_t tcp_send_hook(struct poolhd *pool,
  ssize_t tcp_recv_hook(struct poolhd *pool, 
          struct eval *val, struct buffer *buff)
  {
@@ -176,7 +301,7 @@ index 310f6b6..200dc6f 100644
          if (!n) {
              return -1;
          }
-@@ -734,6 +750,32 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+@@ -734,6 +763,32 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
          }
          return handle_err(pool, val, get_e());
      }
@@ -209,17 +334,20 @@ index 310f6b6..200dc6f 100644
      val->recv_count += n;
      
      if (val->round_sent == 0) {
-@@ -754,7 +796,8 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
+@@ -754,7 +809,11 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
      }
      //
      if (val->flag == FLAG_CONN) {
 -        if (val->pair->mark 
-+        if (val->pair->mark && params.tls_timeout
++        if (val->pair->dp->first_reply_ms) {
++            if (val->tv_type == TV_TIMEOUT && val->tv_ms) remove_timer(pool, val);
++        }
++        else if (val->pair->mark && params.tls_timeout
 +                && (val->pair->dp->parts_n || val->pair->dp->tlsrec_n)
                  && try_set_tls_timer(pool, val, buff->data, n)) {
              val->pair->mark = 0;
          }
-@@ -804,13 +847,19 @@ ssize_t udp_hook(struct eval *val,
+@@ -804,13 +863,19 @@ ssize_t udp_hook(struct eval *val,
              if (!dp) {
                  return -1;
              }
@@ -241,10 +369,28 @@ index 310f6b6..200dc6f 100644
          return send(val->fd, buffer, n, 0);
      }
 diff --git a/main.c b/main.c
-index 50b7add..30bd2ae 100644
+index 50b7add..aeab3ae 100644
 --- a/main.c
 +++ b/main.c
-@@ -639,6 +639,10 @@ void *add(void **root, int *n, size_t ss)
+@@ -99,6 +99,8 @@ static const char help_text[] = {
+     "    -j, --ipset <file|:str>   IP whitelist\n"
+     "    -V, --pf <port[-portr]>   Ports range whitelist\n"
+     "    -R, --round <num[-numr]>  Number of request to which desync will be applied\n"
++    "    -G, --first-reply <ms>    First TLS response deadline for this group (100..30000 ms)\n"
++    "    -J, --split-delay <ms>    Pause between splits for this group (1..250 ms)\n"
+     "    -s, --split <pos_t>       Position format: offset[:repeats:skip][+flag1[flag2]]\n"
+     "                              Flags: +s - SNI offset, +h - HTTP host offset, +n - null\n"
+     "                              Additional flags: +e - end, +m - middle\n"
+@@ -185,6 +187,8 @@ const struct option options[] = {
+     {"tlsminor",      1, 0, 'm'},
+     {"udp-fake",      1, 0, 'a'},
+     {"def-ttl",       1, 0, 'g'},
++    {"first-reply",   1, 0, 'G'},
++    {"split-delay",   1, 0, 'J'},
+     {"wait-send",     0, 0, 'Z'}, //
+     {"await-int",     1, 0, 'z'}, //
+     #ifdef __linux__
+@@ -639,6 +643,10 @@ void *add(void **root, int *n, size_t ss)
  
  static struct desync_params *add_group(struct desync_params *prev)
  {
@@ -255,7 +401,7 @@ index 50b7add..30bd2ae 100644
      struct desync_params *dp = calloc(1, sizeof(*prev));
      if (!dp) {
          return 0;
-@@ -709,6 +713,8 @@ void clear_params(char *line, char **argv)
+@@ -709,6 +717,8 @@ void clear_params(char *line, char **argv)
      for (int i = 0; i < params.need_free_n; i++) {
          free(params.need_free[i]);
      }
@@ -264,7 +410,30 @@ index 50b7add..30bd2ae 100644
      params.need_free_n = 0;
      
      struct desync_params *dp = params.dp;
-@@ -1331,6 +1337,9 @@ int parse_args(int argc, char **argv)
+@@ -1281,6 +1291,22 @@ int parse_args(int argc, char **argv)
+             dp->drop_sack = 1;
+             break;
+         
++        case 'G':
++            val = strtol(optarg, &end, 10);
++            if (end == optarg || *end || val < 100 || val > 30000)
++                invalid = 1;
++            else
++                dp->first_reply_ms = (unsigned int)val;
++            break;
++
++        case 'J':
++            val = strtol(optarg, &end, 10);
++            if (end == optarg || *end || val < 1 || val > 250)
++                invalid = 1;
++            else
++                dp->split_delay_ms = (unsigned int)val;
++            break;
++
+         case 'Z':
+             params.wait_send = 1;
+             break;
+@@ -1331,6 +1357,9 @@ int parse_args(int argc, char **argv)
      if ((size_t )params.dp_n > sizeof(dp->bit) * 8) {
          LOG(LOG_E, "too many groups!\n");
      }
@@ -274,7 +443,7 @@ index 50b7add..30bd2ae 100644
      if (params.baddr.sa.sa_family != AF_INET6) {
          params.ipv6 = 0;
      }
-@@ -1338,6 +1347,23 @@ int parse_args(int argc, char **argv)
+@@ -1338,6 +1367,23 @@ int parse_args(int argc, char **argv)
      return 0;
  }
  
@@ -298,7 +467,7 @@ index 50b7add..30bd2ae 100644
  
  void dump_all_cache(void)
  {
-@@ -1399,6 +1425,7 @@ int init(void)
+@@ -1399,6 +1445,7 @@ int init(void)
  }
  
  
@@ -306,13 +475,25 @@ index 50b7add..30bd2ae 100644
  int main(int argc, char **argv) 
  {
      #ifdef _WIN32
-@@ -1461,3 +1488,4 @@ int main(int argc, char **argv)
+@@ -1461,3 +1508,4 @@ int main(int argc, char **argv)
      clear_params(cmd_line, argv);
      return 0;
  }
 +#endif
+diff --git a/params.h b/params.h
+index 0e41c16..5021970 100644
+--- a/params.h
++++ b/params.h
+@@ -104,6 +104,7 @@ struct desync_params {
+     bool drop_sack;
+     char oob_char[2];
+     
++    unsigned int split_delay_ms, first_reply_ms;
+     int parts_n;
+     struct part *parts;
+     
 diff --git a/proxy.c b/proxy.c
-index 230c964..5b60ad2 100644
+index 230c964..796af19 100644
 --- a/proxy.c
 +++ b/proxy.c
 @@ -495,15 +495,15 @@ int create_conn(struct poolhd *pool,
@@ -371,3 +552,11 @@ index 230c964..5b60ad2 100644
              return 0;
          }
          buff_push(pool, val->buff);
+@@ -770,6 +777,7 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
+     }
+     val->buff = buff;
+     do {
++        buff->prepared = false;
+         n = tcp_recv_hook(pool, val, buff);
+         if (n == 0) break;
+         if (n < 0 ) return -1;

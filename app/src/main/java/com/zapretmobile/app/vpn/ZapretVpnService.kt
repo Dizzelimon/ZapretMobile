@@ -11,7 +11,6 @@ import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -95,7 +94,7 @@ class ZapretVpnService : VpnService() {
     private var byeDpiExitCode: Int = 0
 
     private var monitorJob: Job? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var hevLogFile: File? = null
     private var hevLogOffset: Long = 0L
 
@@ -337,7 +336,6 @@ class ZapretVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         val activeNet = cm?.activeNetwork
         if (activeNet != null) {
-            runCatching { builder.setUnderlyingNetworks(arrayOf(activeNet)) }
             runCatching { cm.getLinkProperties(activeNet) }.getOrNull()?.let { link ->
                 val mode = when {
                     link.privateDnsServerName != null -> "строгий"
@@ -373,25 +371,11 @@ class ZapretVpnService : VpnService() {
             }
 
             SplitTunnelMode.ALLOW_SELECTED -> {
-                val allowed = settings.selectedAppPackages.filter { it != selfPkg }
-                if (allowed.isEmpty()) {
-                    AppLogger.w(TAG, "Режим «Только выбранные», но список пуст — включён режим для всех приложений")
-                    runCatching { builder.addDisallowedApplication(selfPkg) }
-                } else {
-                    var count = 0
-                    for (pkg in allowed) {
-                        runCatching {
-                            builder.addAllowedApplication(pkg)
-                            count++
-                        }
-                    }
-                    if (count == 0) {
-                        AppLogger.w(TAG, "Выбранные пакеты не найдены — включён режим для всех приложений")
-                        runCatching { builder.addDisallowedApplication(selfPkg) }
-                    } else {
-                        AppLogger.i(TAG, "Split-tunneling: только для $count выбранных приложений")
-                    }
+                val count = settings.selectedAppPackages.count { pkg ->
+                    pkg != selfPkg && runCatching { builder.addAllowedApplication(pkg) }.isSuccess
                 }
+                check(count > 0) { "В разделе «Списки» выберите хотя бы одно установленное приложение" }
+                AppLogger.i(TAG, "Split-tunneling: только для $count выбранных приложений")
             }
         }
     }
@@ -399,39 +383,32 @@ class ZapretVpnService : VpnService() {
     private fun registerNetworkMonitor() {
         unregisterNetworkMonitor()
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-
+        // ciadpi is excluded from TUN and has no bindSocket override.
+        // Observe its default network, not every secondary transport on the device.
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                runCatching {
-                    setUnderlyingNetworks(arrayOf(network))
-                    val caps = cm.getNetworkCapabilities(network)
-                    val kind = when {
-                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
-                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть"
-                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
-                        else -> "Сеть"
-                    }
-                    AppLogger.i(TAG, "Переключение базовой сети VPN -> $kind")
+            private var last: Network? = null
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (networkCallback !== this || last == network || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                last = network
+                val kind = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Мобильная сеть"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                    else -> "Другая сеть"
                 }
+                AppLogger.i(TAG, "Основная сеть • $kind")
             }
 
             override fun onLost(network: Network) {
-                runCatching {
-                    val active = cm.activeNetwork
-                    if (active != null && active != network) {
-                        setUnderlyingNetworks(arrayOf(active))
-                    } else {
-                        setUnderlyingNetworks(null)
-                    }
+                if (networkCallback === this && last == network) {
+                    last = null
+                    AppLogger.i(TAG, "Основная сеть недоступна")
                 }
             }
         }
         networkCallback = cb
-        runCatching { cm.registerNetworkCallback(request, cb) }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
             .onFailure { AppLogger.w(TAG, "Не удалось зарегистрировать NetworkCallback: ${it.message}") }
     }
 
@@ -488,9 +465,7 @@ class ZapretVpnService : VpnService() {
         runCatching {
             val lines = ByeDpiNative.nativeDrainLogs()
             for (line in lines) {
-                if (line != null) {
-                    AppLogger.appendRawNative("CIADPI", line)
-                }
+                AppLogger.appendRawNative("CIADPI", line)
             }
         }
     }

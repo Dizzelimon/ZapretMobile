@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.zapretmobile.app.data.StrategyPreset
 import com.zapretmobile.app.data.StrategyPresets
 import com.zapretmobile.app.data.UserSettings
+import com.zapretmobile.app.data.VideoProfiles
 import com.zapretmobile.app.tester.StrategyTestResult
 import com.zapretmobile.app.tester.StrategyTestState
 import com.zapretmobile.app.ui.theme.ZapretColors
@@ -65,6 +66,8 @@ fun StrategiesScreen(
     onApplyCustomArgs: (Boolean, String) -> Unit,
     onBlockQuicChanged: (Boolean) -> Unit,
     onStartAutoTest: (String, String) -> Unit,
+    onTestVideoServers: () -> Unit,
+    onVideoProfile: (String) -> Unit,
     onStopAutoTest: () -> Unit,
     onApplyTestResult: (StrategyTestResult) -> Unit
 ) {
@@ -78,7 +81,8 @@ fun StrategiesScreen(
         if (autoLaunchTest) {
             onAutoLaunchConsumed()
             if (!testerState.isRunning) {
-                onStartAutoTest(testDomainsInput, "")
+                if (settings.videoProfile != null) onTestVideoServers()
+                else onStartAutoTest(testDomainsInput, "")
             }
         }
     }
@@ -150,10 +154,37 @@ fun StrategiesScreen(
                                 color = ZapretColors.TextPrimary
                             )
                             Text(
-                                text = "Без ссылки проверяются только заголовки сайтов. Со ссылкой проверяется только видео через SOCKS5.",
+                                text = "Для ленты и видео можно подобрать разные настройки.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ZapretColors.TextSecondary
                             )
+                        }
+                    }
+
+                    Text(
+                        text = "Видео YouTube • ${settings.videoProfile?.title ?: "общая стратегия"}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ZapretColors.TextPrimary
+                    )
+                    Text(
+                        text = "После попытки воспроизведения можно проверить TLS на двух последних видеосерверах. Ролик при этом не скачивается. Выбранный профиль действует только на googlevideo.com.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ZapretColors.TextSecondary
+                    )
+                    if (!testerState.isRunning) {
+                        Button(onClick = onTestVideoServers, modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)) {
+                            Text("Проверить видеосерверы")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { onVideoProfile(VideoProfiles.retry.id) },
+                                enabled = settings.videoProfile != VideoProfiles.retry) {
+                                Text("Авто для видео")
+                            }
+                            OutlinedButton(onClick = { onVideoProfile("") },
+                                enabled = settings.videoProfile != null) {
+                                Text("Как для сайтов")
+                            }
                         }
                     }
 
@@ -266,6 +297,7 @@ fun StrategiesScreen(
                             testerState.results.forEach { result ->
                                 TestResultRow(
                                     result = result,
+                                    canApply = !testerState.isRunning,
                                     onApply = { onApplyTestResult(result) }
                                 )
                             }
@@ -358,6 +390,7 @@ fun StrategiesScreen(
 @Composable
 private fun TestResultRow(
     result: StrategyTestResult,
+    canApply: Boolean,
     onApply: () -> Unit
 ) {
     val badgeColor = when {
@@ -384,9 +417,9 @@ private fun TestResultRow(
                     fontWeight = FontWeight.Medium,
                     color = ZapretColors.TextPrimary
                 )
-                result.domainResults.singleOrNull()?.let { probe ->
+                if (result.videoOnly || result.totalCount == 1) result.domainResults.forEach { probe ->
                     Text(
-                        text = probe.detail,
+                        text = if (result.videoOnly) "${probe.domain.substringBefore("---")} • ${probe.detail}" else probe.detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = if (probe.success) ZapretColors.TextSecondary else ZapretColors.Warning
                     )
@@ -409,7 +442,7 @@ private fun TestResultRow(
             }
             OutlinedButton(
                 onClick = onApply,
-                enabled = result.successCount > 0,
+                enabled = canApply && result.successCount > 0,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f))
             ) {

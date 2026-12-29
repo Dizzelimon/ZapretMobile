@@ -253,7 +253,7 @@ fun HomeScreen(
             Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
             Text(
-                text = "Подобрать рабочую стратегию",
+                text = if (settings.videoProfile != null) "Проверить видеосерверы" else "Проверить сайты",
                 style = MaterialTheme.typography.titleMedium,
                 fontSize = 15.sp
             )
@@ -294,13 +294,14 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = settings.activeStrategyTitle,
+                    text = (if (isConnected) vpnState.activeStrategyName else settings.activeStrategyTitle) +
+                        (settings.videoProfile?.let { "\nВидео • ${it.title}" } ?: ""),
                     style = MaterialTheme.typography.titleMedium,
                     color = ZapretColors.TextPrimary
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = settings.activeStrategyArgs,
+                    text = if (isConnected) vpnState.activeStrategyArgs else settings.activeStrategyArgs,
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = ZapretColors.TextSecondary,
